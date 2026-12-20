@@ -1,0 +1,17 @@
+.venv/
+.env
+.env.*
+!.env.example
+data/
+*.sqlite*
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.coverage
+node_modules/
+dist/
+*.log
+*.tsbuildinfo
+.playwright/
+.qa/
+web/.npm-cache/

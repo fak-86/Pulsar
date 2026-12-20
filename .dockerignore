@@ -1,0 +1,10 @@
+*
+!pids/
+!web/
+!pyproject.toml
+!uv.lock
+**/__pycache__
+web/node_modules/
+web/dist/
+web/.npm-cache/
+**/.env*

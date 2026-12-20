@@ -1,0 +1,269 @@
+input:not([type='checkbox'], [type='file']),
+textarea,
+select {
+  appearance: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--base);
+  line-height: 1.5;
+  font-size: 14px;
+  padding: 8px 11px;
+  min-height: 39px;
+  color: var(--ink);
+  max-width: 100%;
+}
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline-offset: 0;
+}
+input::placeholder,
+textarea::placeholder {
+  color: var(--muted);
+}
+input:disabled,
+select:disabled {
+  opacity: 0.68;
+}
+textarea {
+  resize: vertical;
+}
+label {
+  font-size: 13px;
+  color: var(--body);
+  font-weight: 540;
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+label input,
+label textarea,
+label select {
+  font-weight: 400;
+  width: 100%;
+}
+.switch {
+  display: inline-flex;
+  gap: 10px;
+  align-items: center;
+  cursor: pointer;
+}
+.switch input {
+  appearance: none;
+  height: 20px;
+  width: 34px;
+  margin: 0;
+  background: var(--muted);
+  border-radius: 12px;
+  display: block;
+  cursor: pointer;
+  flex: none;
+}
+.switch input:checked {
+  background: var(--button);
+}
+.switch input:after {
+  content: '';
+  display: block;
+  width: 14px;
+  height: 14px;
+  margin: 3px;
+  border-radius: 100%;
+  background: #fff;
+  box-shadow: 0 1px 2px #1b393433;
+  transition: transform 0.14s;
+}
+.switch input:checked:after {
+  transform: translateX(14px);
+}
+dialog {
+  background: var(--base);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  box-shadow: 0 20px 80px #091f2638;
+  width: min(calc(100vw - 32px), 560px);
+  max-height: 90dvh;
+  padding: 0;
+  border-radius: 15px;
+  overscroll-behavior: contain;
+}
+dialog.wide {
+  width: min(calc(100vw - 32px), 750px);
+}
+dialog::backdrop {
+  background: #10212361;
+}
+.dialogBody {
+  padding: 0 25px 25px;
+  overflow-wrap: anywhere;
+}
+.dialogBody header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 17px 0;
+  margin-bottom: 18px;
+  border-bottom: 1px solid var(--line);
+  position: sticky;
+  top: 0;
+  background: var(--base);
+  z-index: 1;
+}
+.dialogBody header h2 {
+  font-size: 17px;
+}
+.dialogBody > .prompt {
+  position: sticky;
+  top: 65px;
+  z-index: 1;
+}
+.searchBar {
+  display: flex;
+  gap: 10px;
+  margin: 0 0 22px;
+}
+.searchBar label {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  flex: 1;
+  flex-direction: row;
+  background: var(--base);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0 11px;
+  color: var(--muted);
+}
+.searchBar label:focus-within {
+  outline: 2px solid var(--focus);
+}
+.searchBar label input:not([type='checkbox']) {
+  padding: 8px 0;
+  border: 0;
+  outline: none;
+}
+.filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
+  gap: 15px;
+  margin-bottom: 18px;
+}
+.grid,
+.topicGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 17px;
+}
+.topicGrid .panel {
+  gap: 13px;
+}
+.topicGrid h3 {
+  flex-wrap: nowrap;
+}
+.topicGrid p {
+  font-size: 13px;
+}
+.topicGrid .between:last-child {
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.sourceRow,
+.simple {
+  padding: 19px 0;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.sourceRow {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+.sourceRow h3 {
+  font-size: 15px;
+}
+.sourceRow .actions {
+  flex: none;
+}
+.sourceRow p,
+.sourceRow .error {
+  font-size: 12px;
+}
+.sourceRow .actions button:not(.icon) {
+  font-size: 12px;
+  padding: 6px 10px;
+  min-height: 31px;
+}
+.panel.simple {
+  padding: 20px;
+  margin-top: 14px;
+}
+.settings {
+  max-width: 820px;
+}
+.settings h3 {
+  padding-bottom: 13px;
+  border-bottom: 1px solid var(--line);
+}
+.settings .statList {
+  padding-top: 0;
+}
+.settings p {
+  font-size: 13px;
+}
+.startupRow {
+  display: grid;
+  gap: 5px;
+}
+.startupRow + .startupRow {
+  border-top: 1px solid var(--line);
+  padding-top: 17px;
+}
+.startupRow .switch {
+  font-weight: 600;
+}
+.startupRow .switch input:disabled {
+  cursor: not-allowed;
+}
+.settings > .panel {
+  margin-bottom: 17px;
+}
+@media (max-width: 980px) {
+  .topicGrid {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 680px) {
+  .dialogBody {
+    padding: 0 18px 18px;
+  }
+  .grid {
+    grid-template-columns: 1fr;
+  }
+  .sourceRow {
+    align-items: start;
+    flex-direction: column;
+    gap: 11px;
+  }
+  .sourceRow .actions {
+    width: 100%;
+  }
+  .sourceRow .switch {
+    margin-left: auto;
+  }
+  .searchBar {
+    gap: 6px;
+  }
+  .searchBar button {
+    padding-inline: 10px;
+  }
+  .searchBar + div.between {
+    flex-wrap: wrap;
+  }
+}
+.sourceHelp {
+  margin-bottom: 1rem;
+  color: var(--sub);
+  font-size: 13px;
+}
