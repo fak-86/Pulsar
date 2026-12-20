@@ -1,4 +1,4 @@
-"""Entry point for both Windows links. Never open the browser at sign-in."""
+"""Shared Windows launcher for setup and both links. Never open the browser at sign-in."""
 
 import hashlib
 import json
@@ -40,7 +40,7 @@ def ready():
         connection.close()
 
 
-def launch(*, open_browser):
+def launch(*, open_browser, no_schedule=False):
     if sys.platform != "win32" or db.folder() != (db.ROOT / "data").resolve():
         raise ValueError("捷徑僅支援 Windows 及專案預設的 data 目錄。")
     if not PYTHONW.is_file() or not (db.ROOT / "web" / "dist" / "index.html").is_file():
@@ -54,8 +54,11 @@ def launch(*, open_browser):
             # A concurrent desktop click waits for the sign-in launcher, not the job lock.
             with db.exclusive("launch.lock"):
                 if not ready():
+                    command = [str(PYTHONW), "-X", "utf8", "-m", "pids", "serve"]
+                    if no_schedule:
+                        command.append("--no-schedule")
                     child = subprocess.Popen(
-                        [str(PYTHONW), "-X", "utf8", "-m", "pids", "serve"],
+                        command,
                         cwd=db.ROOT,
                         stdin=subprocess.DEVNULL,
                         stdout=subprocess.DEVNULL,
@@ -70,7 +73,10 @@ def launch(*, open_browser):
         except db.Busy:
             time.sleep(0.25)
     if open_browser:
-        os.startfile(URL)
+        try:
+            os.startfile(URL)
+        except OSError as exc:
+            raise ValueError(f"Pulsar 已啟動，無法開啟預設瀏覽器。請手動開啟 {URL}") from exc
 
 
 def main():

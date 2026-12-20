@@ -6,37 +6,38 @@ Pulsar 依你的興趣篩選 AI 技術消息、arXiv 論文與 GitHub 開源專�
 
 ## Windows 快速啟動
 
-已安裝時，**雙擊桌面上的 Pulsar** 即可開始閱讀。捷徑會啟動本機後端，等網頁就緒後用預設瀏覽器開啟[情報總覽](http://127.0.0.1:8765/)。如果 Pulsar 已在執行，會沿用原本的服務。關掉瀏覽器後，後端與已開啟的內建排程仍會運作。要結束整個程式，請到[系統設定](http://127.0.0.1:8765/#settings/rules) 按「[關閉 Pulsar](#停止服務)」。
-
-還沒有桌面捷徑時，先在專案根目錄開啟 PowerShell。下列指令會建立捷徑並立即開啟網頁。新環境請先完成下方安裝。
-
-```powershell
-.\scripts\startup.ps1 desktop
-.\scripts\startup.ps1 open
-```
-
-想每次登入 Windows 就在背景啟動，請到[系統設定](http://127.0.0.1:8765/#settings) →「排程與排序」→「後端常駐模式」，開啟「Windows 登入時自動啟動」。登入時不會跳出瀏覽器。詳見[自動排程](#自動排程)。
-
 ### 第一次安裝或依賴更新
 
-需有 [uv](https://docs.astral.sh/uv/) 和 [Node.js](https://nodejs.org/)（建議 22.12 以上或 24 LTS）。在專案根目錄開啟 PowerShell。以下第一行使用本機安裝路徑，請依實際位置調整。更新前先等工作完成，再依[停止服務](#停止服務)的步驟關閉原本的後端。
+先安裝 [uv](https://docs.astral.sh/uv/) 和 [Node.js](https://nodejs.org/)（建議 22.12 以上或 24 LTS）。把專案放在日後要使用的資料夾，在含有 `scripts` 和 `pyproject.toml` 的專案根目錄開啟 PowerShell，執行一行指令。
 
 ```powershell
-Set-Location -LiteralPath 'C:\path\to\Pulsar'
 .\scripts\start.ps1 -Setup
 ```
 
-腳本會使用 Python 3.12，依 `uv.lock`、`web/package-lock.json` 還原環境，安裝離線英中翻譯模型並建置網頁。完成後會在前景啟動伺服器。先開啟[情報總覽](http://127.0.0.1:8765/)確認可用。若要改為背景執行，等同步完成，按 `Ctrl+C` 後雙擊桌面捷徑或執行 `.\scripts\startup.ps1 open`。
+安裝程式會依序完成以下工作。
 
-- 第一次自動同步時，GitHub Search 會使用啟用主題的部分英文搜尋詞。若想先檢查來源，安裝時可執行 `.\scripts\start.ps1 -Setup -NoSchedule`，之後再從網頁開啟內建排程。
-- `-Setup -SkipTranslator` 可跳過約 71 MB 的翻譯模型。下載失敗時仍可用中文主題與已知欄位閱讀。若執行原則不允許腳本，請直接使用以下等效指令，無須變更系統設定。
+1. 使用 Python 3.12，依 `uv.lock` 和 `web/package-lock.json` 還原依賴，安裝離線英中翻譯模型並建置網頁。
+2. 首次安裝時，在目前 Windows 帳號的桌面建立 **Pulsar** 捷徑。**Windows 登入時自動啟動預設關閉**。
+3. 在背景啟動後端與內建排程，等服務就緒後用預設瀏覽器開啟[情報總覽](http://127.0.0.1:8765/)。看到「Pulsar 已就緒」後即可關閉 PowerShell。
+
+**日後使用**　雙擊桌面上的 Pulsar 即可。若後端已在執行，會沿用同一個服務。關掉瀏覽器後，後端和已開啟的排程仍會運作。要結束整個程式，請到[系統設定](http://127.0.0.1:8765/#settings/rules) 按「[關閉 Pulsar](#停止服務)」。若希望登入時自動在背景啟動，請另行開啟[登入自啟](#後端常駐與登入自動啟動)。
+
+**更新版本**　先等工作完成並[停止服務](#停止服務)，在原位置更新專案檔案，再執行同一行 `.\scripts\start.ps1 -Setup`。更新會保留登入自啟設定，沿用既有桌面捷徑。首次設定完成後，即使自行刪除了捷徑，後續更新也不會補建。要恢復捷徑可執行 `.\scripts\startup.ps1 desktop`。
+
+### 安裝選項
+
+- 若想先檢查來源與預算，可用 `.\scripts\start.ps1 -Setup -NoSchedule`。這次新啟動的後端會暫停排程，仍會建立捷徑並開啟網頁。之後可從網頁開啟排程。已在執行的服務會沿用原狀。第一次同步時，GitHub Search 會使用啟用主題的部分英文搜尋詞。
+- `-Setup -SkipTranslator` 可跳過約 71 MB 的翻譯模型。下載失敗時仍可用中文主題與已知欄位閱讀。
+- 若使用 `PULSAR_DATA` 指定其他資料目錄，腳本會在前景執行，請自行開啟[網頁](http://127.0.0.1:8765/)。此模式不建立捷徑。
+
+若 PowerShell 執行原則不允許載入腳本，使用預設資料目錄時，可依序執行以下指令，無須變更系統設定。
 
 ```powershell
 uv sync --frozen --python 3.12
+.\.venv\Scripts\python.exe -X utf8 -m pids install-translator
 npm.cmd --prefix web ci
 npm.cmd --prefix web run build
-.\.venv\Scripts\python.exe -X utf8 -m pids install-translator
-.\.venv\Scripts\python.exe -X utf8 -m pids serve
+.\.venv\Scripts\python.exe -X utf8 -m pids.startup setup
 ```
 
 ## 第一次閱讀
@@ -85,11 +86,12 @@ Windows 網頁輸入的金鑰由 DPAPI 保護。也可參照 [.env.example](.env
 | 啟用或恢復登入自啟 | `.\scripts\startup.ps1 enable` |
 | 停用登入自啟 | `.\scripts\startup.ps1 disable` |
 | 移除登入自啟 | `.\scripts\startup.ps1 remove` |
+| 首次安裝或更新，啟動背景服務並開啟網頁 | `.\scripts\start.ps1 -Setup` |
 | 建立桌面捷徑 | `.\scripts\startup.ps1 desktop` |
 | 移除桌面捷徑 | `.\scripts\startup.ps1 remove-desktop` |
 | 立即啟動並開啟網頁 | `.\scripts\startup.ps1 open` |
-| 在前景啟動後端與內建排程 | `.\scripts\start.ps1` |
-| 在前景啟動，先暫停內建排程 | `.\scripts\start.ps1 -NoSchedule` |
+| 已安裝時，在前景啟動後端與內建排程 | `.\scripts\start.ps1` |
+| 已安裝時，在前景啟動並暫停內建排程 | `.\scripts\start.ps1 -NoSchedule` |
 | 停止背景後端 | `.\scripts\stop.ps1` |
 
 登入自啟和桌面各有自己的 `Pulsar.lnk`。停用登入自啟會將登入捷徑從目前帳號的 `shell:startup` 移到 `%APPDATA%\Pulsar`。重新啟用會移回原位。移除登入自啟可刪除這份已啟用或已停用的捷徑。
@@ -128,9 +130,9 @@ Windows 網頁輸入的金鑰由 DPAPI 保護。也可參照 [.env.example](.env
 
 - **登入後沒有跳出網頁**　登入時只在背景啟動。先用瀏覽器開啟[情報總覽](http://127.0.0.1:8765/)，再到「系統設定」確認兩個開關。若網頁無回應，執行 `.\scripts\startup.ps1 status`，並按 `Win+R` 輸入 `shell:startup` 查看目前帳號的登入捷徑。請一併確認 [Windows 啟動應用程式設定](https://support.microsoft.com/en-us/windows/experience/startup-boot/configure-startup-applications-in-windows)未停用 Pulsar。
 - **無法啟動**　確認已完成首次安裝。可用 `Get-NetTCPConnection -LocalPort 8765 -State Listen` 查詢占用連接埠的程序。若另一個專案占用了 8765，捷徑會停止啟動，請先核對該程序的身分。
-- **同名捷徑衝突**　若目標位置已有其他專案的 `Pulsar.lnk`，請查看捷徑內容，確認用途後手動更名或移走。程式不會覆寫其他專案的捷徑。
+- **同名捷徑衝突**　若桌面已有其他專案的 `Pulsar.lnk`，安裝程式會保留原檔、顯示警告並繼續嘗試啟動服務。請檢查捷徑內容，確認用途後手動更名或移走，再執行 `.\scripts\startup.ps1 desktop`。
 - **沒有收到週報**　確認內建排程和通知開關，在「來源管理」檢查各來源的最後成功時間及錯誤。用 `Get-Content -LiteralPath .\data\pulsar.log -Tail 30` 檢查最近紀錄。
-- **準備搬移專案**　先移除登入及桌面捷徑並停止伺服器。搬移後在新位置重新安裝、建立桌面捷徑並依需要啟用登入自啟。若另設 `PULSAR_DATA` 或使用其他連接埠，請用前景命令啟動。
+- **準備搬移專案**　先移除登入及桌面捷徑並停止伺服器。搬移後在新位置執行 `.\scripts\start.ps1 -Setup`，確認新捷徑可用後再依需要啟用登入自啟。若另設 `PULSAR_DATA` 或使用其他連接埠，請用前景命令啟動。
 
 若電腦經常關機，又希望週報準時送達，可在另一台常開主機或支援 Docker 的 NAS 使用下方 Compose 設定。請選一台主機負責出刊，避免兩份資料庫各自送出週報。
 

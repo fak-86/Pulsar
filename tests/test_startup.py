@@ -68,6 +68,69 @@ def test_windows_shortcuts(isolated, client):
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows Shell Link integration")
+def test_setup_creates_desktop_once_and_respects_removal(isolated, monkeypatch):
+    open_app = Mock()
+    monkeypatch.setattr(startup, "launch", open_app)
+    monkeypatch.setattr(sys, "argv", ["pids.startup", "setup", "--no-schedule"])
+    startup.main()
+    open_app.assert_called_once_with(open_browser=True, no_schedule=True)
+    desktop = isolated.desktop
+    assert desktop.is_file() and not isolated.login.exists() and not isolated.parked.exists()
+    original = desktop.read_bytes(), desktop.stat().st_mtime_ns
+    startup.setup()
+    assert original == (desktop.read_bytes(), desktop.stat().st_mtime_ns)
+    assert list(desktop.parent.iterdir()) == [desktop]
+    # A manual deletion in Explorer is respected even when the environment is rebuilt.
+    desktop.unlink()
+    startup.setup()
+    assert not desktop.exists()
+    open_app.assert_called_with(open_browser=True, no_schedule=False)
+    assert open_app.call_count == 3
+    startup.manage("desktop")
+    assert desktop.exists()
+    startup.manage("remove-desktop")
+    startup.setup()
+    assert not desktop.exists() and not isolated.login.exists() and not isolated.parked.exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Shell Link integration")
+def test_setup_adopts_existing_desktop_without_changing_login(isolated, monkeypatch):
+    # Simulate a previous release with a working shortcut and no installation record.
+    startup.manage("desktop")
+    (marker,) = isolated.parked.parent.glob("desktop-*.initialized")
+    marker.unlink()
+    original = isolated.desktop.read_bytes(), isolated.desktop.stat().st_mtime_ns
+    monkeypatch.setattr(startup, "launch", Mock())
+    for action in ("enable", "disable"):
+        before = startup.manage(action)
+        link = isolated.login if before["enabled"] else isolated.parked
+        unchanged = link.read_bytes(), link.stat().st_mtime_ns
+        startup.setup()
+        assert original == (isolated.desktop.read_bytes(), isolated.desktop.stat().st_mtime_ns)
+        assert startup.manage("status") == before
+        assert unchanged == (link.read_bytes(), link.stat().st_mtime_ns)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Shell Link integration")
+def test_setup_keeps_foreign_desktop_warns_and_retries(isolated, monkeypatch, capsys):
+    open_app = Mock()
+    monkeypatch.setattr(startup, "launch", open_app)
+    # A sign-in link at the desktop path must never be treated as our desktop link.
+    startup.manage("enable")
+    isolated.desktop.parent.mkdir()
+    isolated.login.rename(isolated.desktop)
+    original = isolated.desktop.read_bytes()
+    startup.setup()
+    open_app.assert_called_once_with(open_browser=True, no_schedule=False)
+    assert "同名捷徑" in capsys.readouterr().err
+    assert isolated.desktop.read_bytes() == original
+    isolated.desktop.unlink()
+    startup.setup()
+    assert isolated.desktop.is_file()
+    assert not isolated.login.exists() and not isolated.parked.exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Shell Link integration")
 def test_refuse_to_overwrite_foreign_link(isolated, client):
     startup.manage("desktop")
     isolated.login.parent.mkdir()
@@ -259,7 +322,8 @@ def test_probe_rejects_redirects_and_other_instances(monkeypatch):
     assert not launch.ready()
 
 
-def test_launch_cold_then_reuse(isolated, monkeypatch):
+@pytest.mark.parametrize("no_schedule", [False, True])
+def test_launch_cold_then_reuse(isolated, monkeypatch, no_schedule):
     pythonw = db.ROOT / "pythonw.exe"
     pythonw.touch()
     child = Mock()
@@ -272,9 +336,10 @@ def test_launch_cold_then_reuse(isolated, monkeypatch):
     )
     monkeypatch.setattr(launch.os, "startfile", browser, raising=False)
     monkeypatch.setattr(launch, "ready", Mock(side_effect=[False, False, True, True]))
-    launch.launch(open_browser=False)
+    launch.launch(open_browser=False, no_schedule=no_schedule)
     assert not browser.called
     launch.launch(open_browser=True)
     spawn.assert_called_once()
-    assert spawn.call_args.args[0] == [str(pythonw), "-X", "utf8", "-m", "pids", "serve"]
+    command = [str(pythonw), "-X", "utf8", "-m", "pids", "serve"]
+    assert spawn.call_args.args[0] == command + (["--no-schedule"] if no_schedule else [])
     browser.assert_called_once_with(launch.URL)

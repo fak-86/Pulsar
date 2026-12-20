@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import db
-from .launch import PYTHONW, launch
+from .launch import PYTHONW, URL, instance, launch
 
 NAME = "Pulsar.lnk"
 _lock = threading.Lock()
@@ -80,14 +80,26 @@ def _install(path, *, desktop=False):
         temp.rename(path)
 
 
+def _desktop(action, paths):
+    # Remember this account's choice across upgrades, including deletion in Explorer.
+    marker = paths.parked.parent / f"desktop-{instance()}.initialized"
+    if action == "setup" and marker.is_file():
+        return {"created": False}
+    exists = _owned(paths.desktop, desktop=True)
+    create = action != "remove-desktop" and not exists
+    if create:
+        _install(paths.desktop, desktop=True)
+    elif action == "remove-desktop" and exists:
+        paths.desktop.unlink()
+    if not marker.exists():
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+    return {"created": create} if action == "setup" else {"desktop": paths.desktop.exists()}
+
+
 def _apply(action, paths):
-    if action in ("desktop", "remove-desktop"):
-        exists = _owned(paths.desktop, desktop=True)
-        if action == "desktop" and not exists:
-            _install(paths.desktop, desktop=True)
-        elif action == "remove-desktop" and exists:
-            paths.desktop.unlink()
-        return {"desktop": paths.desktop.exists()}
+    if action in ("setup", "desktop", "remove-desktop"):
+        return _desktop(action, paths)
 
     active = _owned(paths.login)
     parked = _owned(paths.parked)
@@ -144,14 +156,43 @@ def manage(action, *, port=8765):
         raise ValueError(detail) from None
 
 
+def setup(*, no_schedule=False):
+    """A desktop conflict must not prevent reading or change the sign-in shortcut."""
+    try:
+        state = manage("setup")
+    except ValueError as exc:
+        print(f"桌面捷徑設定未完成。{exc}", file=sys.stderr)
+    else:
+        print("已建立 Pulsar 桌面捷徑。" if state["created"] else "保留目前的桌面捷徑設定。")
+    print(f"正在啟動或沿用本機 Pulsar，準備開啟 {URL}", flush=True)
+    launch(open_browser=True, no_schedule=no_schedule)
+    print("Pulsar 已就緒。可關閉此視窗，日後從網頁的「系統設定」關閉 Pulsar。")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "action",
-        choices=["status", "enable", "disable", "remove", "desktop", "remove-desktop", "open"],
+        choices=[
+            "setup",
+            "status",
+            "enable",
+            "disable",
+            "remove",
+            "desktop",
+            "remove-desktop",
+            "open",
+        ],
     )
-    action = parser.parse_args().action
+    parser.add_argument("--no-schedule", action="store_true", help="安裝後啟動時先暫停排程")
+    args = parser.parse_args()
+    action = args.action
+    if args.no_schedule and action != "setup":
+        parser.error("--no-schedule 僅適用於 setup。")
     try:
+        if action == "setup":
+            setup(no_schedule=args.no_schedule)
+            return
         if action == "open":
             launch(open_browser=True)
             return

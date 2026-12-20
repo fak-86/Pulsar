@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param([switch]$Setup, [switch]$NoSchedule, [switch]$SkipTranslator)
 $ErrorActionPreference = 'Stop'
-Push-Location (Split-Path -Parent $PSScriptRoot)
+Push-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
 try {
     $install = $Setup -or !(Test-Path -LiteralPath '.venv\Scripts\python.exe')
     if ($install) {
@@ -20,6 +20,18 @@ try {
     }
     $options = @()
     if ($NoSchedule) { $options += '--no-schedule' }
+    # Shortcuts always use this checkout's default data directory.
+    $defaultData = Join-Path (Get-Location).Path 'data'
+    $useDesktop = $install -and $env:OS -eq 'Windows_NT'
+    if ($useDesktop -and $env:PULSAR_DATA) {
+        $data = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($env:PULSAR_DATA)
+        $useDesktop = $data.TrimEnd('\') -eq $defaultData
+    }
+    if ($useDesktop) {
+        & '.\.venv\Scripts\python.exe' -X utf8 -m pids.startup setup @options
+        if ($LASTEXITCODE) { throw 'Pulsar setup did not finish. Check the message above or data\pulsar.log.' }
+        return
+    }
     Write-Host 'Pulsar  http://127.0.0.1:8765/   Ctrl+C to stop'
     & '.\.venv\Scripts\python.exe' -X utf8 -m pids serve @options
     if ($LASTEXITCODE) { throw 'Server stopped with errors. See data\pulsar.log' }

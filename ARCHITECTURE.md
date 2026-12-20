@@ -6,8 +6,11 @@
 flowchart TD
     UI[React 閱讀介面] --> API[FastAPI /api/v1]
     MCP[未來的 MCP Server] -.-> API
-    Login[Windows 登入捷徑] --> Launch[啟動或沿用本機後端]
-    Desktop[桌面捷徑] --> Launch
+    Setup[Windows 安裝或更新] -->|首次設定| Desktop[桌面捷徑]
+    Setup --> Launch[啟動或沿用本機後端]
+    Login[Windows 登入捷徑] --> Launch
+    Desktop --> Launch
+    Setup -->|就緒後開啟| UI
     Desktop -->|就緒後開啟| UI
     Launch --> API
     API --> Startup[登入捷徑與本次排程管理]
@@ -33,7 +36,8 @@ flowchart TD
 |---|---|
 | [schema.py](pids/schema.py) | Pydantic 資料契約、預設主題、台灣時區與排程截止時間 |
 | [api.py](pids/api.py) · [__main__.py](pids/__main__.py) | HTTP、CLI、參數驗證、常駐伺服器和本次執行的內建排程 |
-| [startup.ps1](scripts/startup.ps1) · [startup.py](pids/startup.py) | 管理目前 Windows 帳號的登入捷徑和桌面捷徑 |
+| [start.ps1](scripts/start.ps1) | 還原 Python 與前端依賴、安裝翻譯模型、建置網頁，選擇背景或前景啟動方式 |
+| [startup.ps1](scripts/startup.ps1) · [startup.py](pids/startup.py) | 安裝後設定桌面捷徑，分開管理目前 Windows 帳號的登入與桌面捷徑 |
 | [launch.py](pids/launch.py) | 檢查既有服務、啟動背景程序、確認網頁就緒，依捷徑種類決定是否開瀏覽器 |
 | [stop.ps1](scripts/stop.ps1) | 核對本機程序、專案和資料目錄，透過與網頁相同的關閉 API 停止服務，等待程序退出 |
 | [db.py](pids/db.py) · [migrations](pids/migrations/) | 連線、跨程序檔案鎖、交易、版本與備份 |
@@ -71,7 +75,15 @@ flowchart TD
 
 同一個 `serve` 程序提供已建置的 React 網頁、REST API 和內建排程。Windows 登入捷徑在目前使用者登入後啟動背景服務。桌面捷徑會沿用已執行的服務，或先啟動服務，待就緒後再開預設瀏覽器。
 
-兩種捷徑共用啟動器。啟動器以 `launch.lock` 協調同時啟動的請求，透過 `GET /api/v1/health` 核對服務名稱及專案與資料目錄的識別碼。若連接埠由其他服務占用，啟動器會回報錯誤。Windows 上的伺服器會先獨占綁定連接埠，再啟動內建排程，避免同一連接埠上有兩個程序開始同步。
+### Windows 安裝與更新
+
+在預設資料目錄下，`start.ps1 -Setup` 或缺少虛擬環境的首次執行，會先安裝依賴並準備正式版網頁，再由 `python -m pids.startup setup` 設定桌面捷徑、啟動背景服務並開啟網頁。`-NoSchedule` 只會傳給這次新啟動的 `serve`，不寫入捷徑。已安裝環境不帶 `-Setup` 啟動，或使用自訂資料目錄，會保留前景模式。
+
+桌面捷徑依 Windows 帳號與專案位置各自管理。`startup.py` 會先核對既有捷徑，或在暫存目錄建好並驗證後移到桌面。完成後在 `%APPDATA%\Pulsar\desktop-<instance>.initialized` 留下空白紀錄檔。後續更新會跳過捷徑操作，保留使用者的移除決定。手動建立與移除仍可透過 `startup.ps1` 執行。遇到同名檔案衝突時，會保留原檔、提示使用者並繼續啟動，不記錄為設定成功。安裝流程不建立、移動或刪除登入捷徑。
+
+### 啟動與狀態
+
+安裝程式與兩種捷徑共用啟動器。啟動器以 `launch.lock` 協調同時啟動的請求，透過 `GET /api/v1/health` 核對服務名稱及專案與資料目錄的識別碼。若連接埠由其他服務占用，啟動器會回報錯誤。Windows 上的伺服器會先獨占綁定連接埠，再啟動內建排程，避免同一連接埠上有兩個程序開始同步。
 
 `/api/v1/startup` 分別管理兩個狀態。`resident` 表示目前程序的內建排程是否啟用，`enabled` 表示下次登入是否自動啟動。前者在記憶體中，後者由目前 Windows 帳號的捷徑決定。兩者都不跟隨設定匯入或 SQLite 還原。移除登入捷徑會保留桌面捷徑及執行中的服務。實際操作見 [README](README.md#自動排程)。
 
