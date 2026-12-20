@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, test, expect, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { App } from '../src/app'
 import { day, stamp } from '../src/api'
@@ -38,10 +38,13 @@ function backend(
     newEvent?: boolean
     startup?: Partial<Startup>
     failStartupWrite?: boolean
+    shutdownStatus?: number
+    health?: () => Response
   } = {},
 ) {
   let flags = { ...feedback }
   let startup: Startup = {
+    can_shutdown: true,
     supported: true,
     installed: false,
     enabled: false,
@@ -92,6 +95,17 @@ function backend(
       case '/settings':
         if (init?.method === 'PUT') settings = { ...settings, ...JSON.parse(String(init.body)) }
         return Response.json(settings)
+      case '/shutdown':
+        if (options.shutdownStatus === 409) {
+          return Response.json({ detail: '已有工作正在執行，請稍後再試' }, { status: 409 })
+        }
+        return Response.json(
+          { message: '已收到關閉要求' },
+          { status: options.shutdownStatus ?? 202 },
+        )
+      case '/health':
+        if (!options.health) throw new TypeError('Failed to fetch')
+        return options.health()
       case '/startup':
         if (options.failStartupWrite && init?.method !== 'GET') {
           return Response.json({ detail: '無法修改登入設定' }, { status: 409 })
@@ -164,6 +178,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   history.replaceState({}, '', '/')
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 describe('台灣時間與關鍵詞', () => {
@@ -180,7 +195,97 @@ describe('台灣時間與關鍵詞', () => {
     ])
   })
 })
+describe('關閉常駐後端', () => {
+  async function openSettings(options?: Parameters<typeof backend>[0]) {
+    const confirm = vi.fn(() => true)
+    vi.stubGlobal('confirm', confirm)
+    const requests = backend(options)
+    history.replaceState({}, '', '/#settings/rules')
+    render(<App />)
+    const close = await screen.findByRole('button', { name: '關閉 Pulsar' })
+    return { close, requests, confirm }
+  }
+  test('只允許可受控的本機服務從網頁關閉', async () => {
+    const { close, confirm, requests } = await openSettings({ startup: { can_shutdown: false } })
+    expect(close.hasAttribute('disabled')).toBe(true)
+    expect(screen.getByText(/不支援從網頁關閉/)).toBeTruthy()
+    fireEvent.click(close)
+    expect(confirm).not.toHaveBeenCalled()
+    expect(requests.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true)
+  })
+  test('取消或有未儲存設定時保留畫面且不送出要求', async () => {
+    const { close, confirm, requests } = await openSettings()
+    confirm.mockReturnValueOnce(false)
+    await userEvent.click(close)
+    expect(confirm).toHaveBeenCalledTimes(1)
+    const daily = screen.getByLabelText('每日同步') as HTMLInputElement
+    fireEvent.change(daily, { target: { value: '07:45' } })
+    await userEvent.click(close)
+    expect((await screen.findByRole('alert')).textContent).toContain('設定尚未儲存')
+    expect(daily.value).toBe('07:45')
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(requests.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true)
+  })
+  test.each([
+    [409, '已有工作正在執行'],
+    [200, '本機服務回應異常'],
+  ] as const)('伺服器回傳 %i 時保留操作介面且不誤報已關閉', async (status, message) => {
+    const { close, requests } = await openSettings({ shutdownStatus: status })
+    await userEvent.click(close)
+    expect((await screen.findByRole('alert')).textContent).toContain(message)
+    expect(screen.getByRole('button', { name: '關閉 Pulsar' }).hasAttribute('disabled')).toBe(false)
+    expect(requests.mock.calls.some(([url]) => url.endsWith('/health'))).toBe(false)
+  })
+  test('確認後停止背景輪詢，連續兩次連線失敗才顯示離線，保留登入設定', async () => {
+    const { close, requests } = await openSettings({ startup: { enabled: true, installed: true } })
+    vi.useFakeTimers()
+    await act(async () => fireEvent.click(close))
+    expect(screen.getByText('正在關閉 Pulsar…')).toBeTruthy()
+    expect(screen.queryByRole('navigation')).toBeNull()
+    const commands = requests.mock.calls.filter(([, init]) => init?.method === 'POST')
+    expect(commands).toHaveLength(1)
+    expect(commands[0][0]).toBe('/api/v1/shutdown')
+    expect(JSON.parse(String(commands[0][1]?.body))).toEqual({ confirm: true })
+    expect(
+      requests.mock.calls.some(([, init]) => ['PUT', 'DELETE'].includes(String(init?.method))),
+    ).toBe(false)
+    await act(async () => vi.advanceTimersByTimeAsync(250))
+    expect(screen.getByText('正在關閉 Pulsar…')).toBeTruthy()
+    await act(async () => vi.advanceTimersByTimeAsync(500))
+    expect(screen.getByText('Pulsar 已離線')).toBeTruthy()
+    expect(screen.getByText(/雙擊桌面/)).toBeTruthy()
+    const previous = requests.mock.calls.length
+    await act(async () => vi.advanceTimersByTimeAsync(50000))
+    expect(requests).toHaveBeenCalledTimes(previous)
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '重新連線' })))
+    expect(screen.getByRole('alert').textContent).toContain('請確認 Pulsar 已啟動')
+  })
+  test('服務仍可回應時停止查詢並顯示尚未確認', async () => {
+    const { close, requests } = await openSettings({
+      health: () => Response.json({ service: 'Pulsar', instance: 'test' }),
+    })
+    vi.useFakeTimers()
+    await act(async () => fireEvent.click(close))
+    await act(async () => vi.advanceTimersByTimeAsync(10000))
+    expect(screen.getByText('尚未確認 Pulsar 已關閉')).toBeTruthy()
+    const previous = requests.mock.calls.length
+    await act(async () => vi.advanceTimersByTimeAsync(50000))
+    expect(requests).toHaveBeenCalledTimes(previous)
+  })
+})
+
 describe('主要操作流程', () => {
+  test('首頁、側欄和週報使用同一品牌', async () => {
+    backend()
+    render(<App />)
+    await screen.findByRole('button', { name: '開始同步' })
+    expect(document.title).toBe('情報總覽 · Pulsar')
+    const home = screen.getByRole('link', { name: 'Pulsar 個人情報' })
+    expect(home.querySelector('img')?.getAttribute('src')).toBe('/pulsar.svg')
+    expect(home.textContent).toContain('Pulsar')
+    expect(screen.getByText(/PULSAR WEEKLY/)).toBeTruthy()
+  })
+
   test('登入自啟可安裝、停用、重新啟用和移除，保留未儲存的排程時間', async () => {
     vi.stubGlobal(
       'confirm',

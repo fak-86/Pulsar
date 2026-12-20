@@ -45,8 +45,16 @@ def main():
     if args.cmd == "serve":
         from .api import create_app
 
+        def request_shutdown():
+            # Uvicorn drains the active HTTP response and runs the app lifespan cleanup.
+            server.should_exit = True
+
         config = uvicorn.Config(
-            create_app(not args.no_schedule, port=args.port),
+            create_app(
+                not args.no_schedule,
+                port=args.port,
+                request_shutdown=None if args.container else request_shutdown,
+            ),
             host="0.0.0.0" if args.container else "127.0.0.1",
             port=args.port,
             access_log=False,

@@ -35,6 +35,7 @@ flowchart TD
 | [api.py](pids/api.py) · [__main__.py](pids/__main__.py) | HTTP、CLI、參數驗證、常駐伺服器和本次執行的內建排程 |
 | [startup.ps1](scripts/startup.ps1) · [startup.py](pids/startup.py) | 管理目前 Windows 帳號的登入捷徑和桌面捷徑 |
 | [launch.py](pids/launch.py) | 檢查既有服務、啟動背景程序、確認網頁就緒，依捷徑種類決定是否開瀏覽器 |
+| [stop.ps1](scripts/stop.ps1) | 核對本機程序、專案和資料目錄，透過與網頁相同的關閉 API 停止服務，等待程序退出 |
 | [db.py](pids/db.py) · [migrations](pids/migrations/) | 連線、跨程序檔案鎖、交易、版本與備份 |
 | [sources](pids/sources/) | 來源驗證、HTTP 讀取、解析成 Candidate，不直接寫入資料庫 |
 | [jobs.py](pids/jobs.py) | 決定要執行的來源、補跑、隔離錯誤、自動通知 |
@@ -73,6 +74,15 @@ flowchart TD
 兩種捷徑共用啟動器。啟動器以 `launch.lock` 協調同時啟動的請求，透過 `GET /api/v1/health` 核對服務名稱及專案與資料目錄的識別碼。若連接埠由其他服務占用，啟動器會回報錯誤。Windows 上的伺服器會先獨占綁定連接埠，再啟動內建排程，避免同一連接埠上有兩個程序開始同步。
 
 `/api/v1/startup` 分別管理兩個狀態。`resident` 表示目前程序的內建排程是否啟用，`enabled` 表示下次登入是否自動啟動。前者在記憶體中，後者由目前 Windows 帳號的捷徑決定。兩者都不跟隨設定匯入或 SQLite 還原。移除登入捷徑會保留桌面捷徑及執行中的服務。實際操作見 [README](README.md#自動排程)。
+
+### 從網頁結束本機服務
+
+本機 `serve` 將 Uvicorn 的退出操作交給 FastAPI，`/api/v1/startup` 以 `can_shutdown` 表示能否從網頁關閉。容器與自行掛載的 ASGI 應用由各自的主機管理生命週期，不提供此操作。
+
+1. [前端](web/src/app.tsx)檢查目前分頁的未儲存表單，等候筆記與回饋寫入並取得確認，再送出 `POST /api/v1/shutdown`。其他分頁的未儲存變更需先各自儲存。
+2. [API](pids/api.py) 檢查本機連線、同源標頭和明確確認。若有其他寫入請求，或排程、CLI 正持有 `writer.lock`，回傳 `409`，讓使用者稍後再試。
+3. 取得鎖後，服務拒絕新寫入、停用本次排程並設定 `server.should_exit`。Uvicorn 送完 `202` 回應、停止監聽並完成既有請求，應用程式在退出前結束排程執行緒。整個流程不修改登入捷徑。
+4. [離線畫面](web/src/shutdown.tsx)取代工作區，結束正常輪詢。連續兩次連不上 `/health` 才顯示離線。若仍有回應或無法確認，則顯示待確認提示。重新連線只檢查服務，啟動後端仍由桌面捷徑或指令負責。
 
 ## 同步與結算
 

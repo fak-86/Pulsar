@@ -3,11 +3,12 @@
 import logging
 import sqlite3
 import threading
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import date, datetime, time
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -71,7 +72,10 @@ class ResidentSwitch(Config):
 
 def startup_status(request: Request, action="status"):
     state = request.app.state
-    return startup.manage(action, port=state.port) | {"resident": state.scheduler.enabled}
+    return startup.manage(action, port=state.port) | {
+        "resident": state.scheduler.enabled,
+        "can_shutdown": state.request_shutdown is not None and not state.stopping,
+    }
 
 
 @router.get("/startup")
@@ -90,6 +94,37 @@ def change_startup(request: Request, body: LoginSwitch | ResidentSwitch):
 @router.delete("/startup")
 def remove_startup(request: Request):
     return startup_status(request, "remove")
+
+
+class Shutdown(Config):
+    confirm: StrictBool
+
+
+@router.post("/shutdown", status_code=202)
+async def shutdown(request: Request, body: Shutdown):
+    state = request.app.state
+    if state.request_shutdown is None:
+        raise HTTPException(403, "請從啟動 Pulsar 的主機或容器管理工具停止服務。")
+    # The middleware already checked any supplied Origin against the exact scheme and host.
+    if not (
+        request.client
+        and request.client.host in {"127.0.0.1", "::1"}
+        and request.headers.get("origin")
+        and request.headers.get("content-type", "").split(";")[0].strip().lower()
+        == "application/json"
+    ):
+        raise HTTPException(403, "僅支援從本機 Pulsar 網頁確認關閉。")
+    if not body.confirm:
+        raise HTTPException(422, "請先確認要關閉 Pulsar。")
+    # This handler and the admission check in guard run on the same event loop.
+    # No await between checking other writes and refusing new ones.
+    if state.writes_in_flight > 1:
+        raise store.Busy("正在處理其他操作，請等候完成後再關閉 Pulsar。")
+    with store.exclusive():
+        state.stopping = True
+        state.scheduler.set_enabled(False)
+        state.request_shutdown()
+    return {"message": "正在關閉 Pulsar。"}
 
 
 @router.get("/items")
@@ -383,12 +418,15 @@ class Scheduler:
             self._wake.clear()
 
 
-def create_app(schedule=False, *, port=8765):
+def create_app(schedule=False, *, port=8765, request_shutdown: Callable[[], None] | None = None):
     @asynccontextmanager
     async def lifespan(app):
         store.initialize()
         credentials.load()
         app.state.port = port
+        app.state.request_shutdown = request_shutdown
+        app.state.stopping = False
+        app.state.writes_in_flight = 0
         app.state.scheduler = Scheduler(schedule)
         try:
             yield
@@ -406,7 +444,16 @@ def create_app(schedule=False, *, port=8765):
             or request.headers.get("sec-fetch-site") == "cross-site"
         ):
             return JSONResponse({"detail": "僅支援同源操作"}, 403)
-        response = await call_next(request)
+        if request.method in {"GET", "HEAD", "OPTIONS"}:
+            response = await call_next(request)
+        else:
+            if app.state.stopping:
+                return JSONResponse({"detail": "Pulsar 正在關閉，無法開始新的操作。"}, 409)
+            app.state.writes_in_flight += 1
+            try:
+                response = await call_next(request)
+            finally:
+                app.state.writes_in_flight -= 1
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"

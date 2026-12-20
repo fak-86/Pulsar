@@ -9,6 +9,7 @@ export async function api<T>(
   method = 'GET',
   body?: unknown,
   signal?: AbortSignal,
+  expectedStatus?: number,
 ): Promise<T> {
   let response: Response
   try {
@@ -16,12 +17,17 @@ export async function api<T>(
       method,
       signal,
       cache: 'no-store',
+      // Preserve the local Origin on writes even with the page's no-referrer policy.
+      referrerPolicy: 'same-origin',
       headers: body !== undefined ? { 'Content-Type': 'application/json' } : {},
       body: body !== undefined ? JSON.stringify(body) : undefined,
     })
   } catch (e) {
     if (signal?.aborted) throw e
     throw new Error('無法連線至 Pulsar，請確認本機服務已啟動。')
+  }
+  if (response.ok && expectedStatus && response.status !== expectedStatus) {
+    throw new Error(`本機服務回應異常（${response.status}）`)
   }
   if (response.status === 204) return undefined as T
   const data = await response.json().catch(() => {

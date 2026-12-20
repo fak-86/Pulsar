@@ -22,6 +22,7 @@ import { Digests } from './digests'
 import { Detail, Library } from './library'
 import { Topics, Sources } from './manage'
 import { Preferences } from './settings'
+import { ShutdownScreen } from './shutdown'
 import { api, errorMessage, useData } from './api'
 import { Context, Loading, Modal, type Runtime } from './shared'
 import type { Digest, Feedback, Item, Status, Topic } from './domain'
@@ -44,6 +45,16 @@ function route() {
 }
 
 export function App() {
+  const [stopping, stop] = useState(false)
+  // Unmount the full workspace, including its pollers and unsaved-change handlers.
+  return stopping ? <ShutdownScreen /> : <Workspace onShutdown={() => stop(true)} />
+}
+
+function unsaved() {
+  return !!document.querySelector('form[data-unsaved="true"]')
+}
+
+function Workspace({ onShutdown }: { onShutdown: () => void }) {
   const [view, navigate] = useState(route)
   const { page, id, query } = view
   const [collapsed, fold] = useState(false)
@@ -55,21 +66,19 @@ export function App() {
   const [preview, setPreview] = useState<Digest>()
   const [search, open] = useState(false)
   const [task, start] = useState('')
+  const [closing, setClosing] = useState(false)
   const [toast, show] = useState<{ message: string; error?: boolean }>()
   const lock = useRef(false)
-  const feedbackQueue = useRef(Promise.resolve(false))
+  const feedbackQueue = useRef(Promise.resolve(true))
   const state = useData<Status>('/status', revision + tick)
   const topics = useData<Topic[]>('/topics', revision)
   const status = state.data
-  const busy = task || (status?.busy ? '背景工作進行中' : '')
+  const busy = closing ? '正在準備關閉 Pulsar' : task || (status?.busy ? '背景工作進行中' : '')
   const last = useRef(status)
   const changed = () => refresh((v) => v + 1)
 
   useEffect(() => {
     let accepted = location.href
-    function unsaved() {
-      return !!document.querySelector('form[data-unsaved="true"]')
-    }
     function beforeUnload(e: BeforeUnloadEvent) {
       if (unsaved()) {
         e.preventDefault()
@@ -184,6 +193,34 @@ export function App() {
     notice,
     run,
     mark,
+    async shutdown() {
+      if (lock.current || busy) return
+      if (unsaved()) {
+        notice('設定尚未儲存，請先儲存變更再關閉 Pulsar。', true)
+        return
+      }
+      lock.current = true
+      setClosing(true)
+      try {
+        const saved = await feedbackQueue.current
+        const warning = saved ? '' : '上次的筆記或回饋未能儲存。\n\n'
+        if (
+          !confirm(
+            warning +
+              '確定關閉 Pulsar？\n\n這會結束本機後端，停止所有分頁的網頁服務、API 與自動排程。Windows 登入自動啟動設定會保留。',
+          )
+        )
+          return
+        await api('/shutdown', 'POST', { confirm: true }, AbortSignal.timeout(10000), 202)
+        onShutdown()
+      } catch (error) {
+        const expired = error instanceof Error && error.name === 'TimeoutError'
+        notice(expired ? '關閉要求逾時，請確認本機服務狀態。' : errorMessage(error), true)
+      } finally {
+        lock.current = false
+        setClosing(false)
+      }
+    },
     error: toast?.error ? toast.message : undefined,
     inspect(item) {
       show(undefined)
@@ -247,10 +284,18 @@ export function App() {
     })
   return (
     <Context.Provider value={app}>
-      <div className={'shell' + (collapsed ? ' folded' : '') + (mobile ? ' mobile' : '')}>
+      <div
+        className={'shell' + (collapsed ? ' folded' : '') + (mobile ? ' mobile' : '')}
+        inert={closing}
+      >
         {mobile && <button className="overlay" aria-label="關閉選單" onClick={() => menu(false)} />}
         <aside className="rail">
-          <a href="#home" className="brand" onClick={() => menu(false)}>
+          <a
+            href="#home"
+            className="brand"
+            aria-label="Pulsar 個人情報"
+            onClick={() => menu(false)}
+          >
             <img src="/pulsar.svg" width={35} height={35} alt="Pulsar" />
             <span>
               Pulsar<small>個人情報</small>

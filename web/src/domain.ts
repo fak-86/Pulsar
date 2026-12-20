@@ -97,6 +97,7 @@ export interface Miss {
   created: string
 }
 export interface Startup {
+  can_shutdown: boolean
   resident: boolean
   supported: boolean
   installed: boolean

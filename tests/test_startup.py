@@ -1,8 +1,9 @@
-"""Exercise two independent switches without touching the user's desktop or startup folder."""
+"""Exercise the runtime controls without touching the user's desktop or startup folder."""
 
 import json
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -49,6 +50,7 @@ def test_windows_shortcuts(isolated, client):
             "installed": True,
             "supported": True,
             "resident": False,
+            "can_shutdown": False,
             "detail": "",
         }
         assert paths.login.exists() == enabled
@@ -129,6 +131,117 @@ def test_nondefault_port_never_changes_login(isolated):
         assert client.put("startup", json={"enabled": True}).status_code == 422
         assert client.delete("startup").status_code == 422
         assert not isolated.login.exists()
+
+
+ORIGIN = "http://127.0.0.1:8765"
+
+
+@pytest.fixture
+def local_server(isolated):
+    stop = Mock()
+    app = api.create_app(request_shutdown=stop)
+    with TestClient(
+        app,
+        base_url=ORIGIN + "/api/v1/",
+        client=("127.0.0.1", 50000),
+        headers={"Origin": ORIGIN},
+    ) as http:
+        yield http, stop
+
+
+def test_unmanaged_server_has_no_exit_control(client):
+    assert client.get("startup").json()["can_shutdown"] is False
+    assert client.post("shutdown", json={"confirm": True}).status_code == 403
+
+
+def test_shutdown_requires_confirmation_from_local_app(local_server):
+    http, stop = local_server
+    assert http.get("startup").json()["can_shutdown"] is True
+    # With the SPA catch-all mounted, an unknown GET under /api returns 404.
+    assert http.get("shutdown").status_code in (404, 405)
+    for value in [
+        {},
+        {"confirm": False},
+        {"confirm": 1},
+        {"confirm": "true"},
+        {"confirm": True, "pid": 1},
+    ]:
+        assert http.post("shutdown", json=value).status_code == 422
+    for headers in [
+        {"Origin": ""},
+        {"Origin": "http://127.0.0.1:9999"},
+        {"Origin": "https://elsewhere.example"},
+        {"Sec-Fetch-Site": "cross-site"},
+    ]:
+        assert http.post("shutdown", headers=headers, json={"confirm": True}).status_code == 403
+    with TestClient(
+        api.create_app(request_shutdown=stop),
+        client=("192.0.2.1", 50000),
+        base_url=ORIGIN + "/api/v1/",
+    ) as remote:
+        assert (
+            remote.post("shutdown", headers={"Origin": ORIGIN}, json={"confirm": True}).status_code
+            == 403
+        )
+    stop.assert_not_called()
+
+
+def test_shutdown_waits_for_scheduler_and_preserves_login(local_server, monkeypatch):
+    http, stop = local_server
+    entered, release, done = threading.Event(), threading.Event(), threading.Event()
+
+    def work(conn):
+        entered.set()
+        release.wait(timeout=5)
+        done.set()
+
+    monkeypatch.setattr(jobs, "tick", work)
+    manage = Mock(
+        return_value={"enabled": True, "installed": True, "supported": True, "detail": ""}
+    )
+    monkeypatch.setattr(startup, "manage", manage)
+    try:
+        assert http.put("startup", json={"resident": True}).json()["resident"]
+        assert entered.wait(3)
+        assert http.post("shutdown", json={"confirm": True}).status_code == 409
+        stop.assert_not_called()
+        assert http.get("startup").json()["resident"]
+    finally:
+        release.set()
+    assert done.wait(3)
+    assert not http.get("status").json()["busy"]
+    response = http.post("shutdown", json={"confirm": True})
+    assert response.status_code == 202 and response.json()["message"]
+    state = http.get("startup").json()
+    assert not state["resident"] and not state["can_shutdown"] and state["enabled"]
+    assert http.post("shutdown", json={"confirm": True}).status_code == 409
+    assert http.put("startup", json={"resident": True}).status_code == 409
+    assert http.post("sync").status_code == 409
+    assert all(call.args == ("status",) for call in manage.call_args_list)
+    stop.assert_called_once_with()
+
+
+def test_shutdown_does_not_interrupt_unlocked_http_writes(local_server, monkeypatch):
+    http, stop = local_server
+    started, finish = threading.Event(), threading.Event()
+
+    def backup(conn):
+        started.set()
+        finish.wait(timeout=5)
+        return "demo.sqlite3"
+
+    monkeypatch.setattr(db, "backup", backup)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        result = pool.submit(http.post, "backup")
+        try:
+            assert started.wait(3)
+            assert http.post("shutdown", json={"confirm": True}).status_code == 409
+            stop.assert_not_called()
+        finally:
+            finish.set()
+        assert result.result().status_code == 200
+    assert http.post("shutdown", json={"confirm": True}).status_code == 202
+    stop.assert_called_once_with()
 
 
 def test_probe_rejects_redirects_and_other_instances(monkeypatch):

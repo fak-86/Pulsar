@@ -29,6 +29,7 @@ export interface Runtime {
   sync: (id?: number) => void
   preview: (filters?: Record<string, string>) => void
   publish: (regenerate?: boolean) => void
+  shutdown: () => void
 }
 export const Context = createContext<Runtime | null>(null)
 export function useApp() {

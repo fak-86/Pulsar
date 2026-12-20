@@ -226,6 +226,36 @@ dialog::backdrop {
 .startupRow .switch input:disabled {
   cursor: not-allowed;
 }
+.shutdownRow {
+  gap: 24px;
+}
+.shutdownRow strong {
+  font-size: 14px;
+}
+.shutdownRow p {
+  margin-top: 4px;
+}
+.shutdownButton {
+  flex: none;
+  color: var(--danger);
+}
+.shutdownButton:hover:enabled {
+  color: var(--danger);
+  background: var(--risk);
+}
+.shutdownPage {
+  display: grid;
+  place-items: center;
+  min-height: 100dvh;
+  text-align: center;
+}
+.shutdownPage .stack {
+  max-width: 390px;
+  align-items: center;
+}
+.shutdownPage p {
+  text-wrap: pretty;
+}
 .settings > .panel {
   margin-bottom: 17px;
 }
@@ -235,6 +265,11 @@ dialog::backdrop {
   }
 }
 @media (max-width: 680px) {
+  .shutdownRow {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+  }
   .dialogBody {
     padding: 0 18px 18px;
   }

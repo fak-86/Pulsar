@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { Archive, Download, FlaskConical, RefreshCw, Trash2, Upload } from 'lucide-react'
+import { Archive, Download, FlaskConical, Power, RefreshCw, Trash2, Upload } from 'lucide-react'
 import { api, day, download, errorMessage, stamp, useData } from './api'
 import { Heading, Loading, Save, Switch, TextField, useApp } from './shared'
 import type { Settings, Startup, Usage } from './domain'
@@ -84,10 +84,10 @@ const startupActions = {
 }
 
 function StartupControls({ initial, refresh }: { initial: Startup; refresh: () => void }) {
-  const { notice } = useApp()
+  const { notice, busy, shutdown } = useApp()
   const [startup, setStartup] = useState(initial)
   const [pending, setPending] = useState(false)
-  const { resident, supported, installed, enabled, detail } = startup
+  const { can_shutdown, resident, supported, installed, enabled, detail } = startup
   async function change(action: keyof typeof startupActions) {
     const { body, question, message } = startupActions[action]
     if (pending || !confirm(question)) return
@@ -107,6 +107,29 @@ function StartupControls({ initial, refresh }: { initial: Startup; refresh: () =
   }
   return (
     <>
+      <div className="startupRow">
+        <div className="between shutdownRow">
+          <div>
+            <strong>常駐後端</strong>
+            <p id="shutdownHint">
+              {can_shutdown
+                ? '關閉瀏覽器後，Pulsar 仍會在背景執行。關閉 Pulsar 才會停止網頁服務、API 與自動排程。'
+                : '此環境不支援從網頁關閉後端，請在啟動服務的主機上停止程式。'}
+            </p>
+          </div>
+          <button
+            className="shutdownButton"
+            type="button"
+            disabled={!can_shutdown || pending || !!busy}
+            aria-describedby="shutdownHint"
+            onClick={shutdown}
+          >
+            <Power />
+            關閉 Pulsar
+          </button>
+        </div>
+        {can_shutdown && busy && <small>請等目前的工作完成後再關閉。</small>}
+      </div>
       <div className="startupRow">
         <div className="actions">
           <Switch

@@ -1,6 +1,6 @@
 # REST API 與 MCP 交接
 
-Base URL 為 `http://127.0.0.1:8765/api/v1`。可讀取 [OpenAPI JSON](http://127.0.0.1:8765/openapi.json) 或 [互動文件](http://127.0.0.1:8765/docs)。此 API 適用於可信任的本機單人環境，沒有對外帳號驗證。前端與 API 共用來源，純 HTTP 客戶端不需傳入瀏覽器 Origin。
+Base URL 為 `http://127.0.0.1:8765/api/v1`。可讀取 [OpenAPI JSON](http://127.0.0.1:8765/openapi.json) 或 [互動文件](http://127.0.0.1:8765/docs)。此 API 適用於可信任的本機單人環境，沒有對外帳號驗證。前端與 API 共用來源。純 HTTP 客戶端僅在呼叫 `POST /shutdown` 時必須傳入同源的 `Origin`。
 
 ## 可直接測試的查詢
 
@@ -25,6 +25,7 @@ if ($items.total) {
 | `GET /startup` | 讀取本次內建排程與目前 Windows 帳號的登入自啟狀態 |
 | `PUT /startup` | 每次僅接受 `{"resident":true}` 或 `{"enabled":true}` 其中一種，以布林值開關目前排程或登入自啟 |
 | `DELETE /startup` | 移除目前帳號已啟用或停用的登入捷徑。保留桌面捷徑、執行中的後端與資料 |
+| `POST /shutdown` | 本機使用者確認後，結束當前 Pulsar 伺服器及內建排程，保留 Windows 登入設定 |
 | `GET /items` | `q` 空白分隔的詞採 AND，最多 12 詞。`kind` 接受 news、paper、repo、discovery。另有 `topic` 主題名稱、`start`、`end`、`saved`、`later`、`read`、`page` 從 1 起、`size` 1 至 100 |
 | `GET /items/{id}` | 目前最新事件、可追溯連結、命中理由與 `events` 版本紀錄。可使用本機翻譯，無雲端呼叫 |
 | `PUT /items/{id}/feedback` | 部分更新。`saved`、`later`、`read` 為布林，`note` 為私人筆記。`rating` 接受 useful、irrelevant、duplicate、missed 或空字串 |
@@ -50,12 +51,21 @@ if ($items.total) {
 | 欄位 | 語意 |
 |---|---|
 | `resident` | 目前伺服器的內建排程是否啟用。開啟時立即檢查到期工作，可能補刊、計費或對外通知。關閉會讓進行中的工作完成並保留網頁。下次啟動依啟動參數決定 |
+| `can_shutdown` | 當前後端是否提供關閉操作。容器、未提供退出函式的 ASGI 主機及正在關閉的服務回傳 `false`。支援此操作的服務仍會在執行前檢查是否忙碌 |
 | `supported` | 能否在這個環境管理 Windows 登入捷徑。即使不支援，仍可調整 `resident` |
 | `installed` | 登入捷徑是否已建立，包含已停用但保留的捷徑 |
 | `enabled` | 目前帳號下次登入時是否自動啟動。`true` 可新增或恢復捷徑，`false` 停用並保留。兩者均不會啟停目前的伺服器 |
 | `detail` | 供介面顯示的狀態說明，無補充資訊時為空字串 |
 
 兩個開關需分開操作。輸入僅接受對應的布林欄位，不可指定命令、執行檔或檔案位置。一般設定的匯出與匯入不包含這兩項狀態。命令列操作和桌面捷徑見 [README](../README.md#自動排程)。
+
+### 關閉本機服務
+
+`POST /shutdown` 僅接受本機回環連線、與服務同源的 `Origin`、`Content-Type: application/json` 及 `{"confirm":true}`。無法指定程序編號或其他命令。此操作僅供使用者確認後執行，請勿開放給 Agent。
+
+- `202` 表示服務已接受關閉要求。伺服器停止接收新寫入，完成既有請求後退出。此時尚無法保證程序已結束。
+- `403` 表示來源、連線或執行環境不允許操作。`422` 表示缺少有效確認或有額外欄位。
+- `409` 表示已有工作、寫入或關閉程序進行中。若有工作在執行，請等工作完成再試，系統不會自動重送關閉要求。
 
 ### 查無結果範例
 

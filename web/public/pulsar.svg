@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" role="img" aria-label="Pulsar">
+  <defs>
+    <linearGradient id="field" x2="1" y2="1">
+      <stop stop-color="#078B76"/>
+      <stop offset="1" stop-color="#072F40"/>
+    </linearGradient>
+  </defs>
+  <rect width="96" height="96" rx="25" fill="url(#field)"/>
+  <g transform="rotate(30 48 48)">
+    <path fill="#8AF8C9" d="M37 22C3 26 1 58 34 68C13 55 17 36 37 31Z M59 74C93 70 95 38 62 28C83 41 79 60 59 65Z"/>
+    <path fill="#FFFFFF" d="M48 4C52.5 36 54 41 70 48C54 55 52.5 60 48 92C43.5 60 42 55 26 48C42 41 43.5 36 48 4Z"/>
+  </g>
+</svg>
