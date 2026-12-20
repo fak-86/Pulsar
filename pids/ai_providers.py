@@ -1,6 +1,7 @@
 """Provider wire formats. Never pass raw provider errors or auth headers to the caller."""
 
 import os
+import re
 from dataclasses import dataclass
 
 import httpx
@@ -11,35 +12,60 @@ class Unavailable(ValueError):
 
 
 MAX_OUTPUT = 1536
-_ENDPOINTS = {
-    "openai": "https://api.openai.com/v1/chat/completions",
-    "anthropic": "https://api.anthropic.com/v1/messages",
-    "gemini": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+_BASES = {
+    "openai": "https://api.openai.com/v1",
+    "anthropic": "https://api.anthropic.com/v1",
+    "gemini": "https://generativelanguage.googleapis.com/v1beta/openai",
+    # NVIDIA NIM hosted API (build.nvidia.com), OpenAI compatible.
+    "nvidia": "https://integrate.api.nvidia.com/v1",
 }
+KINDS = ("ollama", "openai", "anthropic", "gemini", "nvidia", "custom")
+LABELS = {
+    "ollama": "Ollama",
+    "openai": "OpenAI",
+    "anthropic": "Anthropic",
+    "gemini": "Gemini",
+    "nvidia": "NVIDIA NIM",
+    "custom": "自訂來源",
+}
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "host.docker.internal"}
+# Model catalogs also list embedding, speech and image models that cannot write a summary.
+_NOT_CHAT = (
+    "embed",
+    "rerank",
+    "tts",
+    "whisper",
+    "dall-e",
+    "moderation",
+    "transcribe",
+    "realtime",
+    "audio",
+    "image",
+)
 
 
-def _base(*, local: bool) -> str:
-    raw = (
-        os.getenv("OLLAMA_BASE_URL") or "http://127.0.0.1:11434"
-        if local
-        else os.getenv("CUSTOM_API_BASE_URL", "")
-    )
+def key_name(source_id: str, kind: str) -> str:
+    """Built-in sources keep their historical variable; added sources get their own key."""
+    if source_id == kind:
+        return f"{kind.upper()}_API_KEY"
+    return "AI_KEY_" + re.sub(r"[^A-Z0-9]", "_", source_id.upper())
+
+
+def _base(raw: str, *, ollama: bool) -> str:
+    if not raw.strip():
+        raise Unavailable("請填寫模型服務網址。")
     try:
         url = httpx.URL(raw.strip())
     except httpx.InvalidURL:
         raise Unavailable("模型服務網址格式有誤。") from None
     if not url.host or url.userinfo or url.query or url.fragment:
         raise Unavailable("請設定不含帳密、查詢字串與片段的模型服務網址。")
-    if local:
-        if url.scheme not in {"http", "https"} or url.host not in {
-            "localhost",
-            "127.0.0.1",
-            "::1",
-            "host.docker.internal",
-        }:
-            raise Unavailable("Ollama 限連本機服務。")
-    elif url.scheme != "https":
-        raise Unavailable("自訂雲端模型服務需使用 HTTPS。")
+    if url.scheme not in {"http", "https"}:
+        raise Unavailable("模型服務網址需使用 HTTP 或 HTTPS。")
+    if ollama and url.host not in _LOCAL_HOSTS:
+        raise Unavailable("Ollama 限連本機服務。")
+    if url.scheme == "http" and url.host not in _LOCAL_HOSTS:
+        raise Unavailable("非本機的模型服務需使用 HTTPS。")
     return str(url).rstrip("/")
 
 
@@ -47,69 +73,123 @@ def _cloud_tag(name: str) -> bool:
     return name.casefold().endswith((":cloud", "-cloud", "-cloud:latest"))
 
 
-def models() -> list[str]:
-    """List already installed local Ollama models. No downloads or account login."""
-    try:
-        with httpx.Client(timeout=5, trust_env=False, follow_redirects=False) as client:
-            response = client.get(_base(local=True) + "/api/tags")
-            response.raise_for_status()
-            models = response.json()["models"]
-            return sorted(
-                model["name"]
-                for model in models
-                if not model.get("remote_host")
-                and not model.get("remote_model")
-                and not _cloud_tag(model["name"])
-            )
-    except Unavailable:
-        raise
-    except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
-        raise Unavailable("無法讀取 Ollama 模型清單，請確認服務已啟動。") from None
+def label(source: dict) -> str:
+    kind = source.get("kind", "")
+    return (source.get("name") or "").strip() or LABELS.get(kind, source.get("id", kind))
 
 
 @dataclass(frozen=True)
 class Provider:
+    """One configured AI source: which service, which model and its own prices."""
+
+    id: str
     name: str
     model: str
-    url: str
+    base: str
+    label: str
+    input_price: float = 0
+    output_price: float = 0
 
     @classmethod
-    def load(cls, settings: dict) -> "Provider":
-        name = settings.get("ai_provider", "disabled")
-        model = settings.get("ai_model", "").strip()
-        if name == "disabled":
-            raise Unavailable("未啟用 AI 摘要。")
-        if not model:
-            raise Unavailable("請先填寫模型名稱。")
-        if name == "ollama":
+    def from_source(cls, source: dict, *, need_model: bool = True) -> "Provider":
+        kind = source.get("kind", "")
+        sid = source.get("id") or kind
+        model = (source.get("model") or "").strip()
+        if kind not in KINDS:
+            raise Unavailable("尚未支援此模型服務。")
+        if need_model and not model:
+            raise Unavailable("請先選擇模型。")
+        raw = (source.get("base_url") or "").strip()
+        if kind == "ollama":
             if _cloud_tag(model):
                 raise Unavailable("請選擇本機 Ollama 模型。")
-            url = _base(local=True) + "/api/chat"
-        elif name == "custom":
-            url = _base(local=False) + "/chat/completions"
-        elif name in _ENDPOINTS:
-            url = _ENDPOINTS[name]
+            base = _base(
+                raw or os.getenv("OLLAMA_BASE_URL") or "http://127.0.0.1:11434", ollama=True
+            )
+        elif kind == "custom":
+            # The first custom service predates source cards and kept its URL in the secrets.
+            fallback = os.getenv("CUSTOM_API_BASE_URL", "") if sid == "custom" else ""
+            base = _base(raw or fallback, ollama=False)
         else:
-            raise Unavailable("尚未支援此模型服務。")
-        return cls(name, model, url)
+            base = _BASES[kind]
+        prices = (source.get("input_usd_per_million", 0), source.get("output_usd_per_million", 0))
+        return cls(sid, kind, model, base, label(source), *prices)
 
     @property
     def local(self) -> bool:
-        return self.name == "ollama"
+        """Runs on this machine: no budget, and private project context may be shared."""
+        return self.name == "ollama" or (
+            self.name == "custom" and httpx.URL(self.base).host in _LOCAL_HOSTS
+        )
+
+    @property
+    def url(self) -> str:
+        if self.name == "ollama":
+            return self.base + "/api/chat"
+        if self.name == "anthropic":
+            return self.base + "/messages"
+        return self.base + "/chat/completions"
+
+    @property
+    def key_name(self) -> str:
+        return key_name(self.id, self.name)
 
     def _headers(self) -> dict:
-        if self.local:
+        if self.name == "ollama":
             return {}
-        key = os.getenv(f"{self.name.upper()}_API_KEY", "").strip()
+        key = os.getenv(self.key_name, "").strip()
+        if not key and self.local:  # A local OpenAI-compatible server often needs no key.
+            return {}
         if not key or not key.isascii() or not key.isprintable():
             raise Unavailable("請檢查模型 API Key。")
         if self.name == "anthropic":
             return {"x-api-key": key, "anthropic-version": "2023-06-01"}
         return {"Authorization": f"Bearer {key}"}
 
+    def models(self) -> list[str]:
+        """List what the service offers. Lists only; never downloads or bills."""
+        if self.name == "ollama":
+            return self._ollama_models()
+        url = self.base + "/models"
+        if self.name == "anthropic":
+            url += "?limit=1000"
+        try:
+            with httpx.Client(timeout=15, trust_env=False, follow_redirects=False) as client:
+                response = client.get(url, headers=self._headers())
+                response.raise_for_status()
+                names = {str(m["id"]).removeprefix("models/") for m in response.json()["data"]}
+        except Unavailable:
+            raise
+        except httpx.HTTPStatusError as exc:
+            code = exc.response.status_code
+            hint = "請檢查 API Key" if code in {401, 403} else "請檢查服務網址"
+            raise Unavailable(f"模型服務回傳 HTTP {code}，{hint}。") from None
+        except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
+            raise Unavailable("無法讀取模型清單，請確認服務網址與 API Key。") from None
+        return sorted(
+            name
+            for name in names
+            if name and len(name) <= 200 and not any(w in name.casefold() for w in _NOT_CHAT)
+        )
+
+    def _ollama_models(self) -> list[str]:
+        try:
+            with httpx.Client(timeout=5, trust_env=False, follow_redirects=False) as client:
+                response = client.get(self.base + "/api/tags")
+                response.raise_for_status()
+                return sorted(
+                    model["name"]
+                    for model in response.json()["models"]
+                    if not model.get("remote_host")
+                    and not model.get("remote_model")
+                    and not _cloud_tag(model["name"])
+                )
+        except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
+            raise Unavailable("無法讀取 Ollama 模型清單，請確認服務已啟動。") from None
+
     def validate(self) -> None:
-        if self.local:
-            installed = models()
+        if self.name == "ollama":
+            installed = self._ollama_models()
             if self.model not in installed and f"{self.model}:latest" not in installed:
                 raise Unavailable("找不到已安裝的本機 Ollama 模型，請確認模型名稱與版本。")
         self._headers()
@@ -117,7 +197,7 @@ class Provider:
     def payload(self, system: str, user: str, schema: dict) -> dict:
         messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
         data = {"model": self.model, "messages": messages}
-        if self.local:
+        if self.name == "ollama":
             data.update(
                 format=schema,
                 stream=False,
@@ -143,7 +223,7 @@ class Provider:
             return response.json()
 
     def counts(self, data: dict) -> tuple[int, int] | None:
-        if self.local:
+        if self.name == "ollama":
             pair = (data.get("prompt_eval_count"), data.get("eval_count"))
         else:
             usage = data.get("usage") or {}
@@ -156,8 +236,29 @@ class Provider:
         return None
 
     def content(self, data: dict) -> str:
-        if self.local:
+        if self.name == "ollama":
             return data["message"]["content"]
         if self.name == "anthropic":
             return "".join(c["text"] for c in data["content"] if c["type"] == "text")
         return data["choices"][0]["message"]["content"]
+
+
+def chain(settings: dict, only: str | None = None) -> list[Provider | tuple[str, Unavailable]]:
+    """The fallback order. A misconfigured source stays in place so its reason is reported."""
+    sources = {s["id"]: s for s in settings.get("ai_sources") or []}
+    order = [only] if only else settings.get("ai_order") or []
+    result: list[Provider | tuple[str, Unavailable]] = []
+    for sid in order:
+        source = sources.get(sid)
+        if source is None:
+            result.append((sid, Unavailable("找不到此 AI 來源，請先儲存設定。")))
+            continue
+        try:
+            result.append(Provider.from_source(source))
+        except Unavailable as exc:
+            result.append((label(source), exc))
+    return result
+
+
+def models(source: dict) -> list[str]:
+    return Provider.from_source(source, need_model=False).models()

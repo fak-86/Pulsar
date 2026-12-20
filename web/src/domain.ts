@@ -104,6 +104,15 @@ export interface Startup {
   enabled: boolean
   detail: string
 }
+export interface AISource {
+  id: string
+  kind: 'ollama' | 'openai' | 'anthropic' | 'gemini' | 'nvidia' | 'custom'
+  name: string
+  base_url: string
+  model: string
+  input_usd_per_million: number
+  output_usd_per_million: number
+}
 export interface Settings {
   daily_time: string
   weekly_time: string
@@ -115,11 +124,10 @@ export interface Settings {
   weight_code: number
   weight_evidence: number
   learn: boolean
-  ai_provider: 'disabled' | 'mock' | 'ollama' | 'openai' | 'anthropic' | 'gemini' | 'custom'
-  ai_model: string
+  ai_mode: 'disabled' | 'mock' | 'enabled'
+  ai_sources: AISource[]
+  ai_order: string[]
   monthly_budget_usd: number
-  input_usd_per_million: number
-  output_usd_per_million: number
   fulltext: boolean
   gmail_sender: string
   gmail_recipient: string

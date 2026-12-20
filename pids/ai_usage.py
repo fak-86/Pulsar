@@ -4,7 +4,7 @@ import sqlite3
 from dataclasses import dataclass
 from decimal import ROUND_CEILING, Decimal
 
-from .ai_providers import MAX_OUTPUT, Unavailable
+from .ai_providers import MAX_OUTPUT, Provider, Unavailable
 from .schema import iso, now
 
 SCHEMA = """
@@ -50,13 +50,16 @@ class Budget:
     completion_price: Decimal
 
     @classmethod
-    def load(cls, settings: dict) -> "Budget":
-        if settings["ai_provider"] == "ollama":
+    def load(cls, settings: dict, provider: Provider) -> "Budget":
+        """One monthly budget shared by every source; each source has its own prices."""
+        if provider.local:
             return cls(0, Decimal(0), Decimal(0))
-        names = ("monthly_budget_usd", "input_usd_per_million", "output_usd_per_million")
-        limit, prompt, completion = (Decimal(str(settings.get(k, 0))) for k in names)
+        limit = Decimal(str(settings.get("monthly_budget_usd", 0)))
+        prompt, completion = (
+            Decimal(str(p)) for p in (provider.input_price, provider.output_price)
+        )
         if min(limit, prompt, completion) <= 0:
-            raise Unavailable("使用雲端模型前，請設定每月預算與每百萬輸入、輸出 Token 價格。")
+            raise Unavailable("使用雲端模型前，請設定每月預算與此來源每百萬輸入、輸出 Token 價格。")
         return cls(int(limit * _NANO), prompt, completion)
 
     def _cost(self, prompt: int, completion: int) -> int:

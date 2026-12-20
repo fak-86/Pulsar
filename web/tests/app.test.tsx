@@ -63,8 +63,10 @@ function backend(
     weight_code: 1,
     weight_evidence: 1,
     learn: true,
-    ai_provider: 'disabled',
-    ai_model: '',
+    ai_mode: 'disabled',
+    ai_sources: [] as unknown[],
+    ai_order: [] as string[],
+    monthly_budget_usd: 0,
     fulltext: true,
     gmail_sender: '',
     gmail_recipient: 'viewer@example.org',
@@ -119,7 +121,9 @@ function backend(
         }
         return Response.json(startup)
       case '/secrets':
-        return Response.json({ OPENAI_API_KEY: true })
+        return Response.json({ OPENAI_API_KEY: true, GITHUB_TOKEN: true })
+      case '/models':
+        return Response.json(['gpt-example', 'gpt-other'])
       case '/usage':
         return Response.json({
           month: '2026-08',
@@ -554,7 +558,7 @@ describe('主要操作流程', () => {
     history.replaceState({}, '', '/#settings/ai')
     render(<App />)
     const user = userEvent.setup()
-    await user.selectOptions(await screen.findByRole('combobox'), 'mock')
+    await user.selectOptions(await screen.findByLabelText('AI 摘要'), 'mock')
     expect(screen.getByRole('button', { name: '測試摘要' }).hasAttribute('disabled')).toBe(true)
     await user.click(screen.getByRole('button', { name: '儲存' }))
     await waitFor(() =>
@@ -579,7 +583,7 @@ describe('主要操作流程', () => {
     history.replaceState({}, '', '/#settings/secrets')
     render(<App />)
     const user = userEvent.setup()
-    const existing = (await screen.findByLabelText('OpenAI API Key')) as HTMLInputElement
+    const existing = (await screen.findByLabelText('GitHub Token（選填）')) as HTMLInputElement
     expect(existing.value).toBe('')
     const field = screen.getByLabelText('Discord Bot Token') as HTMLInputElement
     await user.type(field, 'sample')
@@ -597,15 +601,15 @@ describe('主要操作流程', () => {
     const fn = backend()
     history.replaceState({}, '', '/#settings/secrets')
     render(<App />)
-    const button = await screen.findByRole('button', { name: '清除 OpenAI API Key' })
+    const button = await screen.findByRole('button', { name: '清除 GitHub Token（選填）' })
     await userEvent.click(button)
     expect(fn.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true)
     await userEvent.click(button)
-    await screen.findByText('已清除 OpenAI API Key')
+    await screen.findByText('已清除 GitHub Token（選填）')
     const req = fn.mock.calls.find(
       ([url, init]) => url.endsWith('/secrets') && init?.method === 'PUT',
     )
-    expect(JSON.parse(String(req?.[1]?.body))).toEqual({ OPENAI_API_KEY: '' })
+    expect(JSON.parse(String(req?.[1]?.body))).toEqual({ GITHUB_TOKEN: '' })
   })
   test('切換設定頁籤前提示未儲存，取消切換時保留編輯內容', async () => {
     const confirm = vi.fn(() => false)
@@ -615,9 +619,60 @@ describe('主要操作流程', () => {
     render(<App />)
     const user = userEvent.setup()
     await user.type(await screen.findByLabelText('Discord 頻道 ID'), '123')
-    await user.click(screen.getByRole('link', { name: 'AI 摘要' }))
+    await user.click(screen.getByRole('link', { name: 'AI 來源' }))
     await waitFor(() => expect(confirm).toHaveBeenCalledOnce())
     expect(location.hash).toBe('#settings/send')
     expect((screen.getByLabelText('Discord 頻道 ID') as HTMLInputElement).value).toBe('123')
+  })
+  test('AI 來源卡片可選模型、排定備援順序並一起儲存', async () => {
+    const fn = backend()
+    history.replaceState({}, '', '/#settings/ai')
+    render(<App />)
+    const user = userEvent.setup()
+    await user.selectOptions(await screen.findByLabelText('AI 摘要'), 'enabled')
+    await screen.findByText('尚未加入來源，請在下方卡片按「加入備援順序」。')
+    expect(screen.queryByLabelText('OpenAI API Key')).not.toBeNull()
+    const lists = screen.getAllByRole('button', { name: '取得模型清單' })
+    await user.click(lists[1])
+    await screen.findByText('OpenAI：可在模型欄位選取或搜尋 2 個模型')
+    const listing = fn.mock.calls.find(([url]) => url.endsWith('/models'))
+    expect(JSON.parse(String(listing?.[1]?.body))).toMatchObject({ id: 'openai', kind: 'openai' })
+    const models = screen.getAllByLabelText('模型')
+    await user.type(models[1], 'gpt-example')
+    await user.type(models[0], 'llama3')
+    const add = screen.getAllByRole('button', { name: '加入備援順序' })
+    await user.click(add[1])
+    await user.click(screen.getAllByRole('button', { name: '加入備援順序' })[0])
+    await user.click(screen.getByRole('button', { name: '提前 Ollama' }))
+    await user.click(screen.getByRole('button', { name: '儲存' }))
+    await screen.findByText('已儲存設定')
+    const save = fn.mock.calls.find(
+      ([url, init]) => url.endsWith('/settings') && init?.method === 'PUT',
+    )
+    const body = JSON.parse(String(save?.[1]?.body))
+    expect(body.ai_mode).toBe('enabled')
+    expect(body.ai_order).toEqual(['ollama', 'openai'])
+    expect(body.ai_sources.map((s: { id: string; model: string }) => [s.id, s.model])).toEqual([
+      ['openai', 'gpt-example'],
+      ['ollama', 'llama3'],
+    ])
+  })
+  test('新增自訂來源時金鑰以來源代號另存', async () => {
+    const fn = backend()
+    history.replaceState({}, '', '/#settings/ai')
+    render(<App />)
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: '新增自訂來源' }))
+    await user.type(screen.getByLabelText('來源名稱'), 'Lab')
+    await user.type(screen.getByLabelText('Lab API Key'), 'secret')
+    const saves = screen.getAllByRole('button', { name: '儲存金鑰' })
+    await user.click(saves[saves.length - 1])
+    await screen.findByText('已儲存 Lab 金鑰')
+    const req = fn.mock.calls.find(
+      ([url, init]) => url.endsWith('/secrets') && init?.method === 'PUT',
+    )
+    const [[name, value]] = Object.entries(JSON.parse(String(req?.[1]?.body)))
+    expect(name).toMatch(/^AI_KEY_CUSTOM_[A-Z0-9]+$/)
+    expect(value).toBe('secret')
   })
 })

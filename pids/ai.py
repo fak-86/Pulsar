@@ -9,7 +9,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict
 
 from . import ai_fulltext, ai_usage
-from .ai_providers import Provider, Unavailable, models
+from .ai_providers import Provider, Unavailable, chain, models
 from .ai_usage import Budget, usage
 from .chinese import basic as _basic
 from .chinese import traditional
@@ -183,8 +183,9 @@ def _generate(provider: Provider, data: dict, budget: Budget, db: sqlite3.Connec
         raise Unavailable("模型回傳格式不符，請檢查是否支援 JSON 輸出。") from None
 
 
-def _enrich(item: dict, settings: dict, projects: list[dict], db: sqlite3.Connection) -> dict:
-    provider = Provider.load(settings)
+def _enrich(
+    item: dict, settings: dict, provider: Provider, projects: list[dict], db: sqlite3.Connection
+) -> dict:
     data = _public_data(item, projects, provider.local)
     paper = item if item.get("kind") == "paper" else item.get("_paper")
     if paper and paper is not item:
@@ -206,7 +207,7 @@ def _enrich(item: dict, settings: dict, projects: list[dict], db: sqlite3.Connec
     if cached:
         return json.loads(cached[0])
     provider.validate()
-    budget = Budget.load(settings)
+    budget = Budget.load(settings, provider)
     basis = "僅根據摘要整理" if paper is item else "來源摘錄"
     if paper and paper is not item:
         basis = "來源摘錄與相關論文摘要"
@@ -225,37 +226,63 @@ def _enrich(item: dict, settings: dict, projects: list[dict], db: sqlite3.Connec
     return result
 
 
+def _fallback(settings: dict, attempt, only: str | None = None):
+    """Try each source in the configured order and return the first success."""
+    errors = []
+    for entry in chain(settings, only):
+        if isinstance(entry, tuple):
+            errors.append(f"{entry[0]}：{entry[1]}")
+            continue
+        try:
+            return attempt(entry)
+        except Unavailable as exc:
+            errors.append(f"{entry.label}：{exc}")
+    raise Unavailable("；".join(errors) or "請先在備援順序加入 AI 來源。")
+
+
+def _mock(item: dict) -> dict:
+    basic = _basic(item)
+    return {
+        **basic,
+        "summary": f"【模擬】{basic['summary']}",
+        "basis": "模擬測試，未呼叫模型",
+        "details": {"限制": "僅供驗證週報流程，未評估研究成果。"},
+    }
+
+
 def summarize(item: dict, settings: dict, projects: list[dict], db: sqlite3.Connection) -> dict:
-    provider = settings.get("ai_provider", "disabled")
-    if provider == "disabled":
+    mode = settings.get("ai_mode", "disabled")
+    if mode == "disabled":
         return _basic(item)
-    if provider == "mock":
-        basic = _basic(item)
-        return {
-            **basic,
-            "summary": f"【模擬】{basic['summary']}",
-            "basis": "模擬測試，未呼叫模型",
-            "details": {"限制": "僅供驗證週報流程，未評估研究成果。"},
-        }
+    if mode == "mock":
+        return _mock(item)
     try:
-        return _enrich(item, settings, projects, db)
+        return _fallback(settings, lambda provider: _enrich(item, settings, provider, projects, db))
     except Unavailable as exc:
         return {**_basic(item), "error": str(exc)}
     except (OSError, ValueError, OverflowError, sqlite3.Error):
         return {**_basic(item), "error": "摘要處理失敗，請檢查本機儲存與模型設定。"}
 
 
-def test(settings: dict, db: sqlite3.Connection) -> str:
-    """An explicit, uncached probe uses synthetic public material and the normal budget."""
+def test(settings: dict, db: sqlite3.Connection, source: str | None = None) -> str:
+    """An explicit, uncached probe uses synthetic public material and the normal budget.
+
+    Without a source it walks the fallback order like a real digest does.
+    """
     item = {
         "title": "Pulsar test",
         "kind": "news",
         "excerpt": "An example offline tool now supports importing plain text files.",
     }
-    if settings.get("ai_provider") == "mock":
-        return summarize(item, settings, [], db)["summary"]
-    provider = Provider.load(settings)
-    provider.validate()
-    data = _public_data(item, [], provider.local)
-    brief = _generate(provider, data, Budget.load(settings), db)
-    return f"{provider.model} 測試成功。{brief.summary}"
+    if source is None and settings.get("ai_mode") == "mock":
+        return _mock(item)["summary"]
+    if source is None and settings.get("ai_mode") != "enabled":
+        raise Unavailable("未啟用 AI 摘要。")
+
+    def probe(provider: Provider) -> str:
+        provider.validate()
+        data = _public_data(item, [], provider.local)
+        brief = _generate(provider, data, Budget.load(settings, provider), db)
+        return f"{provider.label} · {provider.model} 測試成功。{brief.summary}"
+
+    return _fallback(settings, probe, source)

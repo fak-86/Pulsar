@@ -2,32 +2,18 @@ import { useState, type ReactNode } from 'react'
 import { Archive, Download, FlaskConical, Power, RefreshCw, Trash2, Upload } from 'lucide-react'
 import { api, day, download, errorMessage, stamp, useData } from './api'
 import { Heading, Loading, Save, Switch, TextField, useApp } from './shared'
+import { AISources } from './aisources'
 import type { Settings, Startup, Usage } from './domain'
 
 const names = {
   rules: '排程與排序',
-  ai: 'AI 摘要',
+  ai: 'AI 來源',
   send: '通知',
   secrets: '連線與金鑰',
   data: '資料管理',
 }
-const providers = {
-  disabled: '停用生成模型 · 基本版',
-  mock: 'Mock · 模擬測試',
-  ollama: 'Ollama · 本機',
-  openai: 'OpenAI',
-  anthropic: 'Anthropic',
-  gemini: 'Gemini',
-  custom: '自訂 OpenAI 相容服務',
-}
 const week = ['一', '二', '三', '四', '五', '六', '日']
 const secretFields = {
-  OLLAMA_BASE_URL: 'Ollama 服務網址',
-  CUSTOM_API_BASE_URL: '自訂模型網址（含 /v1）',
-  OPENAI_API_KEY: 'OpenAI API Key',
-  ANTHROPIC_API_KEY: 'Anthropic API Key',
-  GEMINI_API_KEY: 'Gemini API Key',
-  CUSTOM_API_KEY: '自訂 API Key',
   GMAIL_APP_PASSWORD: 'Gmail 應用程式密碼',
   DISCORD_BOT_TOKEN: 'Discord Bot Token',
   GITHUB_TOKEN: 'GitHub Token（選填）',
@@ -285,8 +271,15 @@ function Keys() {
         })
       }}
     >
-      <Section title="服務網址與私密金鑰">
-        <p>只填寫需要更換的欄位。既有的值不回傳至瀏覽器，也不會包含在設定匯出檔。</p>
+      <Section title="通知與情報來源金鑰">
+        <p>
+          只填寫需要更換的欄位。既有的值不回傳至瀏覽器，也不會包含在設定匯出檔。AI
+          模型的網址與金鑰請到
+          <a className="more" href="#settings/ai">
+            AI 來源
+          </a>
+          的各來源卡片設定。
+        </p>
         {keys.data ? (
           <div className="grid">
             {Object.entries(secretFields).map(([key, label]) => (
@@ -403,9 +396,6 @@ function ConfigForm({ initial, tab }: { initial: Settings; tab: string }) {
   const { run, busy } = useApp()
   const [cfg, set] = useState(initial)
   const edit = (change: Partial<Settings>) => set({ ...cfg, ...change })
-  const [models, list] = useState<string[]>([])
-  const cloud = !['disabled', 'mock', 'ollama'].includes(cfg.ai_provider)
-  const active = cloud || cfg.ai_provider === 'ollama'
   function num(key: Numeric, label: string, min = 0, max = 10, step = 0.1) {
     return (
       <TextField
@@ -421,7 +411,8 @@ function ConfigForm({ initial, tab }: { initial: Settings; tab: string }) {
     )
   }
   const dirty = Object.keys(initial).filter(
-    (k) => cfg[k as keyof Settings] !== initial[k as keyof Settings],
+    (k) =>
+      JSON.stringify(cfg[k as keyof Settings]) !== JSON.stringify(initial[k as keyof Settings]),
   ) as (keyof Settings)[]
   function test(key: string, label: string) {
     return (
@@ -431,13 +422,11 @@ function ConfigForm({ initial, tab }: { initial: Settings; tab: string }) {
         title={dirty.length ? '請先儲存變更' : label}
         onClick={() => {
           if (
-            key === 'ai'
-              ? cloud && !confirm('呼叫雲端模型進行測試？會計入使用額度。')
-              : !confirm(
-                  '發送真實測試訊息至 ' +
-                    (key === 'gmail' ? cfg.gmail_recipient : cfg.discord_channel) +
-                    '？',
-                )
+            !confirm(
+              '發送真實測試訊息至 ' +
+                (key === 'gmail' ? cfg.gmail_recipient : cfg.discord_channel) +
+                '？',
+            )
           )
             return
           run(
@@ -514,86 +503,7 @@ function ConfigForm({ initial, tab }: { initial: Settings; tab: string }) {
           </Section>
         </>
       )}
-      {tab === 'ai' && (
-        <>
-          <Section title="摘要模型">
-            <label>
-              服務供應商
-              <select
-                value={cfg.ai_provider}
-                onChange={(e) =>
-                  edit({ ai_provider: e.target.value as Settings['ai_provider'], ai_model: '' })
-                }
-              >
-                {Object.entries(providers).map(([key, v]) => (
-                  <option key={key} value={key}>
-                    {v}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {active && (
-              <TextField
-                label="模型名稱"
-                value={cfg.ai_model}
-                set={(ai_model) => edit({ ai_model })}
-                required
-                list="models"
-              />
-            )}
-            {cfg.ai_provider === 'ollama' && (
-              <>
-                <datalist id="models">
-                  {models.map((m) => (
-                    <option key={m} value={m} />
-                  ))}
-                </datalist>
-                <div>
-                  <button
-                    type="button"
-                    disabled={!!busy}
-                    onClick={() =>
-                      run('查詢本機模型', async () => {
-                        const result = await api<string[]>('/models')
-                        list(result)
-                        return result.length
-                          ? '可在模型名稱欄位選取 ' + result.length + ' 個模型'
-                          : '本機尚未安裝模型'
-                      })
-                    }
-                  >
-                    取得本機模型清單
-                  </button>
-                </div>
-              </>
-            )}
-            {cloud && (
-              <>
-                <p>
-                  僅傳送公開資料及已允許分享的專案背景。請依實際費率填寫，預算或單價為零時停用雲端呼叫。
-                </p>
-                <div className="grid">
-                  {num('monthly_budget_usd', '每月預算（美元）', 0, 1000000, 0.01)}
-                  {num('input_usd_per_million', '每百萬輸入 tokens（美元）', 0, 1000000, 0.000001)}
-                  {num('output_usd_per_million', '每百萬輸出 tokens（美元）', 0, 1000000, 0.000001)}
-                </div>
-              </>
-            )}
-            <Switch
-              label="入選論文優先嘗試分析全文"
-              checked={cfg.fulltext}
-              onChange={(fulltext) => edit({ fulltext })}
-            />
-            <small>
-              模型無法使用時，週報仍會保留基本資訊、原始連結與入選依據。
-              <a className="more" href="#settings/secrets">
-                設定連線與金鑰
-              </a>
-            </small>
-            {cfg.ai_provider !== 'disabled' && <div>{test('ai', '測試摘要')}</div>}
-          </Section>
-        </>
-      )}
+      {tab === 'ai' && <AISources cfg={cfg} edit={edit} dirty={!!dirty.length} num={num} />}
       {tab === 'send' && (
         <>
           <Section title="Gmail">

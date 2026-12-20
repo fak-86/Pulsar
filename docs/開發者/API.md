@@ -38,10 +38,10 @@ if ($items.total) {
 | `POST /sources/{id}/test` | 測試下載與解析，回傳 `count`。不寫事件，但 X 仍有讀取費用 |
 | `GET /settings`、`PUT /settings` | 讀取或部分更新全域設定，`weekday` 為 0 至 6，星期一為 0 |
 | `GET /config`、`PUT /config`、`POST /backup` | 匯出設定、備份後整批替換設定、建立資料庫備份 |
-| `GET /usage`、`GET /models` | 當月模型呼叫量與費用、本機 Ollama 模型清單 |
+| `GET /usage`、`POST /models` | 當月模型呼叫量與費用；`POST /models` 以一張來源卡片的內容（`id`、`kind`、`base_url`，可尚未儲存）列出可用模型，使用已儲存的金鑰，不計費 |
 | `GET /secrets`、`PUT /secrets` | 只回傳布林狀態。寫入名稱和值的映射，空字串停用指定值。禁止將此端點暴露給 Agent |
 | `GET /deliveries` | 最近 100 筆寄送狀態與錯誤 |
-| `POST /test/{ai或gmail或discord}` | 立即測試，會發起真實的模型請求或通知，請確認對象及費用 |
+| `POST /test/{ai或gmail或discord}` | 立即測試，會發起真實的模型請求或通知，請確認對象及費用。`/test/ai` 依備援順序測試，加上 `?source=<來源代號>` 只測單一來源 |
 | `POST /digests/{id}/send/{gmail或discord}` | 確認後送出已歸檔的週報。呼叫前核對設定中的收件人，伺服器按管道及截止時間防重 |
 
 ### 後端常駐與登入自啟
@@ -57,7 +57,7 @@ if ($items.total) {
 | `enabled` | 目前帳號下次登入時是否自動啟動。`true` 可新增或恢復捷徑，`false` 停用並保留。兩者均不會啟停目前的伺服器 |
 | `detail` | 供介面顯示的狀態說明，無補充資訊時為空字串 |
 
-兩個開關需分開操作。輸入僅接受對應的布林欄位，不可指定命令、執行檔或檔案位置。一般設定的匯出與匯入不包含這兩項狀態。命令列操作和桌面捷徑見 [README](../README.md#自動排程)。
+兩個開關需分開操作。輸入僅接受對應的布林欄位，不可指定命令、執行檔或檔案位置。一般設定的匯出與匯入不包含這兩項狀態。命令列操作和桌面捷徑見 [README](../使用指南/常駐與排程.md)。
 
 ### 關閉本機服務
 
@@ -97,7 +97,7 @@ if ($items.total) {
 
 ### 搜尋結果節錄
 
-以下是合成資料。完整欄位另有 `event_id`、`meta`、`tags`、`details`、`feedback` 等，型別對照見 [domain.ts](../web/src/domain.ts)。
+以下是合成資料。完整欄位另有 `event_id`、`meta`、`tags`、`details`、`feedback` 等，型別對照見 [domain.ts](../../web/src/domain.ts)。
 
 ```json
 {

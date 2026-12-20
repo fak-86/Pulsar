@@ -302,3 +302,53 @@ dialog::backdrop {
   color: var(--sub);
   font-size: 13px;
 }
+.aiSource > summary {
+  list-style-position: outside;
+}
+.aiSource[open] > summary {
+  padding-bottom: 13px;
+  margin-bottom: 17px;
+  border-bottom: 1px solid var(--line);
+}
+.aiSourceHead {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.aiSourceHead b {
+  font-size: 15px;
+  margin-right: 4px;
+}
+.keyRow {
+  align-items: flex-end;
+}
+.keyRow .field {
+  flex: 1 1 260px;
+}
+.aiOrder {
+  gap: 9px;
+}
+.aiOrder ol {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: rank;
+}
+.aiOrder li {
+  counter-increment: rank;
+  padding: 6px 6px 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  font-size: 13px;
+}
+.aiOrder li > span:first-child::before {
+  content: counter(rank) '.';
+  margin-right: 8px;
+  color: var(--sub);
+}
+.aiOrder small {
+  color: var(--sub);
+}

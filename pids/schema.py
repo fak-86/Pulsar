@@ -101,6 +101,32 @@ class Candidate(BaseModel):
     meta: dict = {}
 
 
+AIKind = Literal["ollama", "openai", "anthropic", "gemini", "nvidia", "custom"]
+SourceId = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{0,39}$")]
+_BUILTIN_AI = {"ollama", "openai", "anthropic", "gemini", "nvidia"}
+
+
+class AISource(Config):
+    """One AI service card. Keys stay in the local secrets file, never here."""
+
+    id: SourceId
+    kind: AIKind
+    name: str = Field(default="", max_length=60)
+    base_url: str = Field(default="", max_length=2048)
+    model: str = Field(default="", max_length=200)
+    input_usd_per_million: Price = 0
+    output_usd_per_million: Price = 0
+
+    @model_validator(mode="after")
+    def id_matches_kind(self):
+        if self.kind == "custom":
+            if self.id != "custom" and not self.id.startswith("custom-"):
+                raise ValueError("自訂來源的代號需以 custom- 開頭")
+        elif self.id != self.kind:
+            raise ValueError("內建 AI 來源的代號需與服務相同")
+        return self
+
+
 class Settings(Config):
     daily_time: Clock = "09:00"
     weekly_time: Clock = "20:00"
@@ -112,13 +138,10 @@ class Settings(Config):
     weight_code: Weight = 1
     weight_evidence: Weight = 1
     learn: bool = True
-    ai_provider: Literal[
-        "disabled", "mock", "ollama", "openai", "anthropic", "gemini", "custom"
-    ] = "disabled"
-    ai_model: str = Field(default="", max_length=200)
+    ai_mode: Literal["disabled", "mock", "enabled"] = "disabled"
+    ai_sources: list[AISource] = Field(default=[], max_length=30)
+    ai_order: list[SourceId] = Field(default=[], max_length=30)
     monthly_budget_usd: Price = 0
-    input_usd_per_million: Price = 0
-    output_usd_per_million: Price = 0
     fulltext: bool = True
     gmail_enabled: bool = False
     gmail_sender: str = Field(default="", max_length=320)
@@ -126,6 +149,38 @@ class Settings(Config):
     discord_enabled: bool = False
     discord_channel: str = Field(default="", pattern=r"^\d{0,24}$")
     notify_errors: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def single_provider_settings(cls, data):
+        """Settings saved before AI source cards named one provider and its prices."""
+        if not isinstance(data, dict) or "ai_provider" not in data:
+            return data
+        data = dict(data)
+        provider = data.pop("ai_provider")
+        model = data.pop("ai_model", "")
+        prices = {
+            key: data.pop(key)
+            for key in ("input_usd_per_million", "output_usd_per_million")
+            if key in data
+        }
+        if provider == "mock":
+            data.setdefault("ai_mode", "mock")
+        elif provider in _BUILTIN_AI | {"custom"}:
+            if not data.get("ai_sources"):
+                data["ai_sources"] = [{"id": provider, "kind": provider, "model": model, **prices}]
+            data.setdefault("ai_order", [provider])
+            data.setdefault("ai_mode", "enabled")
+        return data
+
+    @model_validator(mode="after")
+    def known_ai_order(self):
+        ids = [source.id for source in self.ai_sources]
+        if len(set(ids)) != len(ids):
+            raise ValueError("AI 來源代號重複")
+        if len(set(self.ai_order)) != len(self.ai_order) or not set(self.ai_order) <= set(ids):
+            raise ValueError("備援順序只能包含已設定且不重複的 AI 來源")
+        return self
 
     def cutoff(self, stamp: datetime, weekly: bool = True) -> datetime:
         local = stamp.astimezone(TZ)

@@ -18,7 +18,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from . import ai, credentials, jobs, library, notify, reports, sources, startup, translate
 from . import db as store
 from .launch import instance
-from .schema import DAY, TZ, WEEK, Bundle, Config, Kind, Miss, Settings, iso, now
+from .schema import DAY, TZ, WEEK, AISource, Bundle, Config, Kind, Miss, Settings, iso, now
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1")
@@ -266,11 +266,11 @@ def deliveries(db: DB):
 
 
 @router.post("/test/{channel}")
-def test(db: DB, channel: Literal["ai", "gmail", "discord"]):
+def test(db: DB, channel: Literal["ai", "gmail", "discord"], source: str | None = None):
     with store.exclusive():
         cfg = store.settings(db).model_dump()
         if channel == "ai":
-            return {"message": ai.test(cfg, db)}
+            return {"message": ai.test(cfg, db, source)}
         notify.send(channel, "Pulsar · 測試通知", "收到此訊息代表測試通知已送達。", cfg)
         return {"message": "已傳送測試通知"}
 
@@ -280,9 +280,10 @@ def usage(db: DB):
     return ai.usage(db)
 
 
-@router.get("/models")
-def models():
-    return ai.models()
+@router.post("/models")
+def models(source: AISource):
+    """Lists models for a source card as drafted, before it is saved. Listing is free."""
+    return ai.models(source.model_dump())
 
 
 @router.get("/secrets")

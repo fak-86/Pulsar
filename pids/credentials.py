@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -17,9 +18,18 @@ NAMES = {
     "OPENAI_API_KEY",
     "ANTHROPIC_API_KEY",
     "GEMINI_API_KEY",
+    "NVIDIA_API_KEY",
     "DISCORD_BOT_TOKEN",
     "GMAIL_APP_PASSWORD",
 }
+
+
+# Keys of AI sources added in the web page, named after their source id.
+_SOURCE_KEY = re.compile(r"AI_KEY_[A-Z0-9_]{1,48}")
+
+
+def allowed(name: str) -> bool:
+    return name in NAMES or bool(_SOURCE_KEY.fullmatch(name))
 
 
 def path() -> Path:
@@ -40,17 +50,18 @@ def values():
 def load():
     load_dotenv(ROOT / ".env", interpolate=False)
     for k, v in values().items():
-        if k in NAMES:
+        if allowed(k):
             os.environ[k] = v
 
 
 def flags():
-    return {k: bool(os.environ.get(k)) for k in sorted(NAMES)}
+    names = NAMES | {k for k in os.environ if _SOURCE_KEY.fullmatch(k)}
+    return {k: bool(os.environ.get(k)) for k in sorted(names)}
 
 
 def update(patch):
     if any(
-        k not in NAMES or len(v) > 4096 or any(ord(c) < 32 for c in v) for k, v in patch.items()
+        not allowed(k) or len(v) > 4096 or any(ord(c) < 32 for c in v) for k, v in patch.items()
     ):
         raise ValueError("不支援的憑證欄位或格式")
     target = path()

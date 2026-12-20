@@ -8,7 +8,8 @@ from contextlib import closing
 import httpx
 import pytest
 
-from pids import ai, ai_fulltext
+from pids import ai, ai_fulltext, credentials
+from pids.schema import Settings
 
 
 @pytest.fixture
@@ -34,7 +35,7 @@ def server(monkeypatch):
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle)
     monkeypatch.setenv("CUSTOM_API_BASE_URL", "https://inference.example/v1")
     monkeypatch.setenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
-    for provider in ("OPENAI", "ANTHROPIC", "CUSTOM", "GEMINI"):
+    for provider in ("OPENAI", "ANTHROPIC", "CUSTOM", "GEMINI", "NVIDIA"):
         monkeypatch.setenv(f"{provider}_API_KEY", "test_key")
     return requests, replies
 
@@ -51,7 +52,7 @@ PAPER = {
     "meta": {"category": "cs.CV", "secret": "private-record"},
     "url": "https://arxiv.org/abs/2505.99999v2?secret=private-url",
 }
-SETTINGS = {
+LEGACY = {
     "ai_provider": "openai",
     "ai_model": "example",
     "fulltext": False,
@@ -59,6 +60,14 @@ SETTINGS = {
     "input_usd_per_million": 3,
     "output_usd_per_million": 8,
 }
+
+
+def cfg(**changes):
+    """Settings saved before source cards, migrated the same way the app loads them."""
+    return Settings(**{**LEGACY, **changes}).model_dump()
+
+
+SETTINGS = cfg()
 PROJECTS = [
     {"name": "private-name", "description": "private-description"},
     {"name": "public-name", "description": "public-description", "share_cloud": True},
@@ -78,7 +87,7 @@ def chat(text=VALID):
 
 @pytest.mark.parametrize("provider", ["disabled", "mock"])
 def test_no_outbound_traffic(provider, db, server):
-    result = ai.summarize(PAPER, {"ai_provider": provider}, PROJECTS, db)
+    result = ai.summarize(PAPER, cfg(ai_provider=provider), PROJECTS, db)
     assert PAPER["excerpt"] not in result["summary"]
     assert re.search("[一-鿿]", result["summary"])
     assert not server[0] and not ai.usage(db)["calls"]
@@ -140,6 +149,7 @@ def test_traditional_chinese_conversion_preserves_technical_terms(db, server):
         ("openai", "api.openai.com"),
         ("custom", "inference.example"),
         ("gemini", "generativelanguage.googleapis.com"),
+        ("nvidia", "integrate.api.nvidia.com"),
         ("anthropic", "api.anthropic.com"),
     ],
 )
@@ -157,7 +167,7 @@ def test_cloud_protocol_privacy_pricing_and_cache(provider, host, db, server):
         if anthropic
         else chat()
     )
-    settings = {**SETTINGS, "ai_provider": provider}
+    settings = cfg(ai_provider=provider)
     brief = ai.summarize(PAPER, settings, PROJECTS, db)
     assert brief["summary"] == "以 YOLOv8 偵測球員。"
     assert len(brief["details"]) == 7
@@ -212,8 +222,8 @@ def test_ollama_is_local_and_no_cloud_budget_needed(db, server):
             ),
         ]
     )
-    settings = {**SETTINGS, "ai_provider": "ollama", "monthly_budget_usd": 0}
-    assert ai.models() == ["example:latest"]
+    settings = cfg(ai_provider="ollama", monthly_budget_usd=0)
+    assert ai.models({"id": "ollama", "kind": "ollama"}) == ["example:latest"]
     assert "error" not in ai.summarize(PAPER, settings, PROJECTS, db)
     request = requests[-1]
     assert str(request.url) == "http://127.0.0.1:11434/api/chat"
@@ -225,11 +235,55 @@ def test_ollama_is_local_and_no_cloud_budget_needed(db, server):
 
 
 @pytest.mark.parametrize(
+    ("provider", "url", "ids", "expected"),
+    [
+        (
+            "nvidia",
+            "https://integrate.api.nvidia.com/v1/models",
+            ["meta/llama-3.3-70b-instruct", "nvidia/nv-embedqa-e5-v5"],
+            ["meta/llama-3.3-70b-instruct"],
+        ),
+        (
+            "gemini",
+            "https://generativelanguage.googleapis.com/v1beta/openai/models",
+            ["models/gemini-2.5-flash", "models/text-embedding-004"],
+            ["gemini-2.5-flash"],
+        ),
+        (
+            "anthropic",
+            "https://api.anthropic.com/v1/models?limit=1000",
+            ["claude-sonnet-5-5"],
+            ["claude-sonnet-5-5"],
+        ),
+        ("custom", "https://inference.example/v1/models", ["b", "a"], ["a", "b"]),
+    ],
+)
+def test_cloud_model_lists_are_free_listings(provider, url, ids, expected, server):
+    requests, replies = server
+    replies.append(httpx.Response(200, json={"data": [{"id": i} for i in ids]}))
+    assert ai.models({"id": provider, "kind": provider}) == expected
+    assert str(requests[0].url) == url and requests[0].method == "GET"
+    replies.append(httpx.Response(401, text="private-key"))
+    with pytest.raises(ValueError, match="API Key") as error:
+        ai.models({"id": provider, "kind": provider})
+    assert "private-key" not in str(error.value)
+
+
+def test_model_list_needs_key_before_http(monkeypatch, server):
+    monkeypatch.setenv("NVIDIA_API_KEY", "")
+    with pytest.raises(ValueError, match="API Key"):
+        ai.models({"id": "nvidia", "kind": "nvidia"})
+    with pytest.raises(ValueError):
+        ai.models({"id": "unknown", "kind": "unknown"})
+    assert not server[0]
+
+
+@pytest.mark.parametrize(
     "field", ["monthly_budget_usd", "input_usd_per_million", "output_usd_per_million"]
 )
 def test_fail_closed_on_zero_prices_or_budget(field, db, server):
     with pytest.raises(ValueError, match="預算"):
-        ai.test({**SETTINGS, field: 0}, db)
+        ai.test(cfg(**{field: 0}), db)
     assert not server[0] and not ai.usage(db)["calls"]
 
 
@@ -241,7 +295,7 @@ def test_unconfirmed_costs_remain_reserved(db, server):
     usage = ai.usage(db)
     assert usage["estimated_calls"] == 1 and usage["cost_usd"] > 0
     with pytest.raises(ValueError, match="剩餘預算不足"):
-        ai.test({**SETTINGS, "monthly_budget_usd": usage["cost_usd"]}, db)
+        ai.test(cfg(monthly_budget_usd=usage["cost_usd"]), db)
     assert len(requests) == 1
 
 
@@ -269,7 +323,7 @@ def test_invalid_endpoints_blocked_before_http(monkeypatch, server, db):
     monkeypatch.setenv("CUSTOM_API_BASE_URL", "http://private@bad.example")
     for name in ("ollama", "custom"):
         with pytest.raises(ValueError):
-            ai.test({**SETTINGS, "ai_provider": name}, db)
+            ai.test(cfg(ai_provider=name), db)
     assert not server[0]
 
 
@@ -285,7 +339,7 @@ def test_fulltext_on_merged_selected_papers_only(db, server):
         ]
     )
     news = {"title": "Update", "kind": "news", "excerpt": "We released code.", "_paper": PAPER}
-    settings = {**SETTINGS, "fulltext": True}
+    settings = cfg(fulltext=True)
     result = ai.summarize(news, settings, [], db)
     assert "正文節錄" in result["basis"]
     assert str(requests[0].url) == "https://arxiv.org/html/2505.99999v2"
@@ -324,3 +378,102 @@ def test_pdf_fallback_and_no_redirect(monkeypatch, server):
 def test_arbitrary_paper_endpoints_never_requested(url, server):
     assert ai_fulltext.excerpts({"url": url, "meta": {"pdf_url": url}}) == ("", "")
     assert not server[0]
+
+
+def test_legacy_settings_become_one_source_card():
+    settings = cfg(ai_provider="nvidia", ai_model="meta/llama-3.3-70b-instruct")
+    assert settings["ai_mode"] == "enabled" and settings["ai_order"] == ["nvidia"]
+    assert settings["ai_sources"] == [
+        {
+            "id": "nvidia",
+            "kind": "nvidia",
+            "name": "",
+            "base_url": "",
+            "model": "meta/llama-3.3-70b-instruct",
+            "input_usd_per_million": 3,
+            "output_usd_per_million": 8,
+        }
+    ]
+    assert "ai_provider" not in settings and "input_usd_per_million" not in settings
+    assert Settings(ai_provider="mock").ai_mode == "mock"
+    assert Settings(ai_provider="disabled").ai_mode == "disabled"
+    with pytest.raises(ValueError):
+        Settings(ai_order=["openai"])
+    with pytest.raises(ValueError):
+        Settings(ai_sources=[{"id": "openai", "kind": "gemini"}])
+
+
+def ollama_chat():
+    return httpx.Response(
+        200, json={"message": {"content": VALID}, "prompt_eval_count": 20, "eval_count": 17}
+    )
+
+
+def test_fallback_order_uses_next_source_and_reports_each_failure(db, server):
+    requests, replies = server
+    settings = Settings(
+        ai_mode="enabled",
+        fulltext=False,
+        monthly_budget_usd=1,
+        ai_sources=[
+            {"id": "ollama", "kind": "ollama", "model": "example"},
+            {"id": "openai", "kind": "openai", "model": "example"},
+            {
+                "id": "nvidia",
+                "kind": "nvidia",
+                "model": "meta/llama",
+                "input_usd_per_million": 1,
+                "output_usd_per_million": 1,
+            },
+        ],
+        ai_order=["ollama", "openai", "nvidia"],
+    ).model_dump()
+    # Ollama is down; OpenAI has no prices so it is skipped before any request.
+    replies.extend([httpx.ConnectError("down"), chat()])
+    brief = ai.summarize(PAPER, settings, [], db)
+    assert "error" not in brief and "meta/llama" in brief["basis"]
+    assert [r.url.host for r in requests] == ["127.0.0.1", "integrate.api.nvidia.com"]
+    replies.extend([httpx.ConnectError("down"), httpx.Response(500)])
+    failed = ai.summarize({**PAPER, "version": "v9"}, settings, [], db)
+    assert failed["error"].startswith("Ollama：")
+    assert "OpenAI：" in failed["error"] and "NVIDIA NIM：模型服務回傳 HTTP 500" in failed["error"]
+    replies.append(chat())
+    assert ai.test(settings, db, "nvidia").startswith("NVIDIA NIM · meta/llama 測試成功")
+    assert "請先在備援順序" in ai.summarize(PAPER, {**settings, "ai_order": []}, [], db)["error"]
+
+
+def test_added_local_source_needs_no_key_or_budget(monkeypatch, db, server):
+    requests, replies = server
+    source = {
+        "id": "custom-lab",
+        "kind": "custom",
+        "name": "Lab vLLM",
+        "base_url": "http://localhost:8000/v1",
+        "model": "qwen",
+    }
+    settings = Settings(
+        ai_mode="enabled", fulltext=False, ai_sources=[source], ai_order=["custom-lab"]
+    )
+    replies.append(chat())
+    assert "error" not in ai.summarize(PAPER, settings.model_dump(), PROJECTS, db)
+    assert str(requests[0].url) == "http://localhost:8000/v1/chat/completions"
+    assert "Authorization" not in requests[0].headers
+    assert "private-description" in requests[0].content.decode()
+    monkeypatch.setenv("AI_KEY_CUSTOM_LAB", "lab_key")
+    replies.append(chat())
+    ai.test(settings.model_dump(), db)
+    assert requests[1].headers["Authorization"] == "Bearer lab_key"
+    remote = {**source, "base_url": "http://lab.example/v1"}
+    with pytest.raises(ValueError, match="HTTPS"):
+        ai.models(remote)
+    assert len(requests) == 2
+
+
+def test_added_source_keys_are_accepted_by_name(monkeypatch, tmp_path):
+    monkeypatch.setenv("PULSAR_DATA", str(tmp_path))
+    monkeypatch.setattr(credentials.os, "name", "posix")
+    assert credentials.update({"AI_KEY_CUSTOM_LAB": "x"})["AI_KEY_CUSTOM_LAB"] is True
+    with pytest.raises(ValueError):
+        credentials.update({"AI_KEY_": "x"})
+    with pytest.raises(ValueError):
+        credentials.update({"PATH": "x"})
