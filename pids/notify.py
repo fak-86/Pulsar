@@ -4,30 +4,8 @@ import hashlib
 import json
 import os
 import re
-import smtplib
-import ssl
-from email.errors import HeaderParseError
-from email.headerregistry import Address
-from email.message import EmailMessage
-from email.utils import formatdate, make_msgid
 
 import httpx
-from bs4 import BeautifulSoup
-from markdown_it import MarkdownIt
-
-from .schema import public_link
-
-
-def _address(value: str) -> Address:
-    """Accept exactly one bare address, never a list or a display name."""
-    try:
-        addr = Address(addr_spec=value.strip())
-        if addr.username and addr.domain and addr.addr_spec == value.strip():
-            return addr
-    except (TypeError, ValueError, IndexError, HeaderParseError):
-        pass
-    raise ValueError("請檢查 Gmail 寄件及收件地址，每欄限填一個完整信箱。")
-
 
 _ITEM = re.compile(r'^<a id="(item-[0-9]+)"></a>$', re.MULTILINE)
 _ORIGINAL = re.compile(r"^\[原始來源\]\(<(https?://[^\s<>]+)>\)", re.MULTILINE)
@@ -41,70 +19,6 @@ def _external_links(markdown: str) -> str:
         if source := _ORIGINAL.search(section):
             parts[0] = parts[0].replace(f"](#{anchor})", f"](<{source[1]}>)")
     return "".join(parts[::2])
-
-
-def _email_html(readable: str) -> str:
-    """No raw HTML, remote images, inline actions or non-HTTP links from source material."""
-    renderer = MarkdownIt("js-default", {"html": False}).disable("image")
-    article = BeautifulSoup(renderer.render(readable), "html.parser")
-    for link in article.find_all("a"):
-        try:
-            public_link(link.get("href", ""))
-        except ValueError:
-            link.unwrap()
-    styles = {
-        "h1": "font-size:26px;line-height:1.4;color:#102d31;margin:14px 0 6px",
-        "h2": "font-size:17px;color:#007366;border-top:1px solid #d8e6e4;padding-top:20px;margin:30px 0 10px",
-        "h3": "font-size:18px;line-height:1.5;color:#102d31;margin:24px 0 6px",
-        "li": "margin:8px 0",
-        "p": "margin:6px 0",
-        "a": "color:#006b62;text-decoration:underline",
-        "strong": "color:#18373c",
-    }
-    for tag in article.find_all(list(styles)):
-        tag["style"] = styles[tag.name]
-    return (
-        '<!doctype html><html lang="zh-Hant"><body style="margin:0;background:#f1f5f5">'
-        '<div style="max-width:620px;margin:auto;background:#fff;padding:28px;'
-        'color:#394e55;font:15px/1.75 Arial,sans-serif;overflow-wrap:anywhere">'
-        '<div style="font-size:17px;font-weight:bold;color:#007366">Pulsar</div>'
-        f"{article}"
-        '<p style="color:#62787d;font-size:13px;margin-top:28px">完整 Markdown 收錄於附件 pulsar.md</p>'
-        "</div></body></html>"
-    )
-
-
-def _gmail(subject: str, markdown: str, settings: dict) -> None:
-    password = os.getenv("GMAIL_APP_PASSWORD", "").replace(" ", "").strip()
-    if not password:
-        raise ValueError("尚未設定 Gmail 應用程式密碼。")
-    sender = _address(settings.get("gmail_sender", ""))
-    recipient = _address(settings.get("gmail_recipient", ""))
-    message = EmailMessage()
-    message["Subject"] = subject
-    message["From"] = Address("Pulsar", addr_spec=sender.addr_spec)
-    message["To"] = recipient
-    message["Date"] = formatdate(localtime=True)
-    message["Message-ID"] = make_msgid(domain=sender.domain)
-    # Keep untrusted content inert in mail clients.
-    readable = _external_links(markdown)
-    message.set_content(readable, charset="utf-8")
-    message.add_alternative(_email_html(readable), subtype="html", charset="utf-8")
-    message.add_attachment(
-        markdown.encode(), maintype="text", subtype="markdown", filename="pulsar.md"
-    )
-    try:
-        with smtplib.SMTP_SSL(
-            "smtp.gmail.com", 465, timeout=25, context=ssl.create_default_context()
-        ) as smtp:
-            smtp.login(sender.addr_spec, password)
-            smtp.send_message(message)
-    except smtplib.SMTPAuthenticationError:
-        raise ValueError("Gmail 驗證失敗，請檢查寄件信箱與應用程式密碼。") from None
-    except smtplib.SMTPRecipientsRefused:
-        raise ValueError("Gmail 拒收此地址，請檢查收件信箱。") from None
-    except (OSError, UnicodeError):
-        raise ValueError("Gmail 傳送未確認，請檢查網路與寄件備份後再試。") from None
 
 
 def _preview(subject: str, markdown: str) -> str:
@@ -156,10 +70,7 @@ def _discord(subject: str, markdown: str, settings: dict) -> None:
 
 def send(channel: str, subject: str, markdown: str, settings: dict) -> None:
     """Send an explicitly requested notification or test. Never switch channels."""
-    if channel not in {"gmail", "discord"}:
+    if channel != "discord":
         raise ValueError("不支援此通知管道。")
     subject = " ".join(subject.split())[:200]
-    if channel == "gmail":
-        _gmail(subject, markdown, settings)
-    else:
-        _discord(subject, markdown, settings)
+    _discord(subject, markdown, settings)

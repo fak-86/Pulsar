@@ -41,8 +41,8 @@ if ($items.total) {
 | `GET /usage`、`POST /models` | 當月模型呼叫量與費用；`POST /models` 以一張來源卡片的內容（`id`、`kind`、`base_url`，可尚未儲存）列出可用模型，使用已儲存的金鑰，不計費 |
 | `GET /secrets`、`PUT /secrets` | 只回傳布林狀態。寫入名稱和值的映射，空字串停用指定值。禁止將此端點暴露給 Agent |
 | `GET /deliveries` | 最近 100 筆寄送狀態與錯誤 |
-| `POST /test/{ai或gmail或discord}` | 立即測試，會發起真實的模型請求或通知，請確認對象及費用。`/test/ai` 依備援順序測試，加上 `?source=<來源代號>` 只測單一來源 |
-| `POST /digests/{id}/send/{gmail或discord}` | 確認後送出已歸檔的週報。呼叫前核對設定中的收件人，伺服器按管道及截止時間防重 |
+| `POST /test/{ai或discord}` | 立即測試，會發起真實的模型請求或通知，請確認對象及費用。`/test/ai` 依備援順序測試，加上 `?source=<來源代號>` 只測單一來源 |
+| `POST /digests/{id}/send/discord` | 確認後送出已歸檔的週報。呼叫前核對設定中的頻道，伺服器按管道及截止時間防重 |
 
 ### 後端常駐與登入自啟
 

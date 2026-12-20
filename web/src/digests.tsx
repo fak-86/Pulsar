@@ -8,7 +8,6 @@ import {
   Download,
   Eye,
   FilePlus2,
-  Mail,
   MessageCircle,
   RefreshCcw,
 } from 'lucide-react'
@@ -145,18 +144,12 @@ function Highlights({ items }: { items: Item[] }) {
 
 function Reading({ digest }: { digest: Digest }) {
   const { run, busy } = useApp()
-  function send(channel: 'gmail' | 'discord') {
-    if (
-      confirm(
-        '將這期週報發送至已設定的 ' +
-          (channel === 'gmail' ? 'Gmail 收件地址' : 'Discord 頻道') +
-          '？',
-      )
-    ) {
+  function send() {
+    if (confirm('將這期週報發送至已設定的 Discord 頻道？')) {
       run(
         '發送週報',
         async () =>
-          (await api<{ message: string }>('/digests/' + digest.id + '/send/' + channel, 'POST', {}))
+          (await api<{ message: string }>('/digests/' + digest.id + '/send/discord', 'POST', {}))
             .message,
       )
     }
@@ -180,16 +173,10 @@ function Reading({ digest }: { digest: Digest }) {
           Markdown
         </button>
         {!!digest.id && (
-          <>
-            <button disabled={!!busy} onClick={() => send('gmail')}>
-              <Mail />
-              Gmail
-            </button>
-            <button disabled={!!busy} onClick={() => send('discord')}>
-              <MessageCircle />
-              Discord
-            </button>
-          </>
+          <button disabled={!!busy} onClick={send}>
+            <MessageCircle />
+            Discord
+          </button>
         )}
       </Heading>
       {digest.failures.length > 0 && (

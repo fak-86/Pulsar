@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { App } from '../src/app'
 import { day, stamp } from '../src/api'
 import { terms } from '../src/manage'
-import type { Feedback, Item, Startup } from '../src/domain'
+import type { Feedback, Item, Startup, Watch } from '../src/domain'
 
 const feedback: Feedback = { saved: false, later: false, read: false, rating: '', note: '' }
 const sample: Item = {
@@ -31,6 +31,17 @@ const sample: Item = {
   feedback,
 }
 
+const watchSample: Watch = {
+  id: 1,
+  term: 'gaussian splatting',
+  created: '2026-08-10T16:10:00Z',
+  status: 'pending',
+  runs: 0,
+  last_run: null,
+  found: 0,
+  error: '',
+}
+
 function backend(
   options: {
     populated?: boolean
@@ -40,6 +51,7 @@ function backend(
     failStartupWrite?: boolean
     shutdownStatus?: number
     health?: () => Response
+    watches?: Watch[]
   } = {},
 ) {
   let flags = { ...feedback }
@@ -68,13 +80,11 @@ function backend(
     ai_order: [] as string[],
     monthly_budget_usd: 0,
     fulltext: true,
-    gmail_sender: '',
-    gmail_recipient: 'viewer@example.org',
-    gmail_enabled: false,
     discord_enabled: false,
     discord_channel: '',
     notify_errors: false,
   }
+  let watches: Watch[] = options.watches ?? []
   const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
     const path = new URL(url, 'http://localhost').pathname.slice('/api/v1'.length)
     const results = options.populated ? [{ ...sample, feedback: flags }] : []
@@ -135,6 +145,16 @@ function backend(
         })
       case '/test/ai':
         return Response.json({ message: '摘要測試成功' })
+      case '/watches':
+        if (init?.method === 'POST') {
+          const { term } = JSON.parse(String(init.body))
+          watches = [...watches, { ...watchSample, id: watches.length + 1, term }]
+          return Response.json(watches.at(-1), { status: 201 })
+        }
+        return Response.json(watches)
+      case '/watches/1':
+        watches = watches.filter((w) => w.id !== 1)
+        return new Response(null, { status: 204 })
       case '/digests/latest':
         return Response.json(null)
       case '/items':
@@ -496,12 +516,36 @@ describe('主要操作流程', () => {
       ).toBe(true),
     )
   })
+  test('查無結果時按一下才列入補搜，可再取消', async () => {
+    const fn = backend()
+    history.replaceState({}, '', '/#explore?q=' + encodeURIComponent('gaussian splatting'))
+    render(<App />)
+    const user = userEvent.setup()
+    await screen.findByText('查無符合的情報')
+    expect(fn.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
+    await user.click(await screen.findByRole('button', { name: '列入下一輪補搜' }))
+    await screen.findByText(/將在下一輪同步時搜尋/)
+    expect(
+      fn.mock.calls
+        .filter(([url, init]) => url.endsWith('/watches') && init?.method === 'POST')
+        .map(([, init]) => JSON.parse(String(init?.body))),
+    ).toEqual([{ term: 'gaussian splatting' }])
+    await user.click(screen.getByRole('button', { name: '取消' }))
+    await screen.findByRole('button', { name: '列入下一輪補搜' })
+  })
+  test('首頁提示補搜已找到的關鍵字', async () => {
+    backend({ watches: [{ ...watchSample, status: 'found', found: 4 }] })
+    render(<App />)
+    const link = await screen.findByRole('link', { name: /gaussian splatting/ })
+    expect(link.getAttribute('href')).toBe('#explore?q=gaussian%20splatting')
+    await screen.findByText(/4 筆/)
+  })
   test('預覽標示缺漏來源，沒有寄送與正式發佈的副作用', async () => {
     const fn = backend({ populated: true })
     render(<App />)
     await userEvent.click(await screen.findByRole('button', { name: '預覽週報' }))
     await screen.findByText(/部分缺漏/)
-    expect(screen.queryByRole('button', { name: 'Gmail' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Discord' })).toBeNull()
     expect(
       fn.mock.calls.filter(([, init]) => init?.method === 'POST').map(([path]) => path),
     ).toEqual(['/api/v1/reports'])
@@ -574,8 +618,8 @@ describe('主要操作流程', () => {
     const fn = backend()
     history.replaceState({}, '', '/#settings/send')
     render(<App />)
-    await userEvent.click(await screen.findByRole('button', { name: '寄送測試郵件' }))
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('viewer@example.org'))
+    await userEvent.click(await screen.findByRole('button', { name: '發送測試訊息' }))
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('發送真實測試訊息'))
     expect(fn.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true)
   })
   test('金鑰輸入留空時不清除既有欄位', async () => {

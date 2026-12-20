@@ -12,17 +12,17 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, 
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import StrictBool, ValidationError
+from pydantic import Field, StrictBool, ValidationError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import ai, credentials, jobs, library, notify, reports, sources, startup, translate
+from . import ai, credentials, jobs, library, notify, reports, sources, startup, translate, watch
 from . import db as store
 from .launch import instance
 from .schema import DAY, TZ, WEEK, AISource, Bundle, Config, Kind, Miss, Settings, iso, now
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1")
-Channel = Literal["gmail", "discord"]
+Channel = Literal["discord"]
 
 
 def connection():
@@ -191,6 +191,31 @@ def record_miss(db: DB, miss: Miss):
     return miss.model_dump() | {"id": key, "created": stamp}
 
 
+class Watch(Config):
+    term: str = Field(max_length=200)
+
+
+@router.get("/watches")
+def watches(db: DB):
+    return watch.listing(db)
+
+
+@router.post("/watches", status_code=201)
+def add_watch(db: DB, body: Watch):
+    return watch.add(db, body.term)
+
+
+@router.post("/watches/{watch_id}/retry")
+def retry_watch(db: DB, watch_id: int):
+    return watch.retry(db, watch_id)
+
+
+@router.delete("/watches/{watch_id}", status_code=204)
+def remove_watch(db: DB, watch_id: int):
+    watch.remove(db, watch_id)
+    return Response(status_code=204)
+
+
 class Sync(Config):
     source_id: int | None = None
 
@@ -266,7 +291,7 @@ def deliveries(db: DB):
 
 
 @router.post("/test/{channel}")
-def test(db: DB, channel: Literal["ai", "gmail", "discord"], source: str | None = None):
+def test(db: DB, channel: Literal["ai", "discord"], source: str | None = None):
     with store.exclusive():
         cfg = store.settings(db).model_dump()
         if channel == "ai":

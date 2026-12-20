@@ -143,12 +143,17 @@ class Settings(Config):
     ai_order: list[SourceId] = Field(default=[], max_length=30)
     monthly_budget_usd: Price = 0
     fulltext: bool = True
-    gmail_enabled: bool = False
-    gmail_sender: str = Field(default="", max_length=320)
-    gmail_recipient: str = Field(default="", max_length=320)
     discord_enabled: bool = False
     discord_channel: str = Field(default="", pattern=r"^\d{0,24}$")
     notify_errors: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def drop_gmail_settings(cls, data):
+        """Gmail delivery was removed; settings and profiles saved with it still load."""
+        if isinstance(data, dict) and any(str(key).startswith("gmail_") for key in data):
+            data = {k: v for k, v in data.items() if not str(k).startswith("gmail_")}
+        return data
 
     @model_validator(mode="before")
     @classmethod

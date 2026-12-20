@@ -12,11 +12,14 @@ import {
   ListFilter,
   Plus,
   Search,
+  SearchCheck,
   Send,
   Star,
 } from 'lucide-react'
 import { api, shortDay, stamp, useData } from './api'
-import type { Feedback, Item, Kind, Miss, Results } from './domain'
+import type { Feedback, Item, Kind, Miss, Results, Watch } from './domain'
+
+const MAX_RUNS = 3
 import {
   Heading,
   Empty,
@@ -407,6 +410,145 @@ function MissLog({ close }: { close: () => void }) {
   )
 }
 
+const watchStatus = { pending: '等待補搜', found: '已找到', given_up: '未找到，已停止' }
+
+function watchNote(w: Watch) {
+  if (w.status === 'found') return `找到 ${w.found} 筆`
+  const tried = w.runs ? `已補搜 ${w.runs} 次` : '將在下一輪同步時搜尋'
+  return w.error ? `${tried}，${w.error}` : tried
+}
+
+function exploreLink(term: string) {
+  return '#explore?q=' + encodeURIComponent(term)
+}
+
+function WatchLog({ close }: { close: () => void }) {
+  const { run, revision } = useApp()
+  const log = useData<Watch[]>('/watches', revision)
+  return (
+    <Modal title="補搜清單" close={close}>
+      <p className="muted">
+        查無結果時按「列入下一輪補搜」，同步時會用關鍵字搜尋 GitHub、arXiv 與 Hacker News，最多{' '}
+        {MAX_RUNS} 輪。RSS、官方新聞頁與 X 無法用關鍵字搜尋。
+      </p>
+      {log.data ? (
+        log.data.length ? (
+          log.data.map((w) => (
+            <div key={w.id} className="simple between">
+              <div>
+                <b>{w.term}</b> <small>{watchStatus[w.status]}</small>
+                <br />
+                <small className="muted">{watchNote(w)}</small>
+              </div>
+              <div className="actions">
+                {w.status === 'found' && (
+                  <a className="button" href={exploreLink(w.term)} onClick={close}>
+                    查看
+                  </a>
+                )}
+                {w.status === 'given_up' && (
+                  <button
+                    onClick={() =>
+                      run('重新補搜', async () => {
+                        await api('/watches/' + w.id + '/retry', 'POST')
+                        return '已重新列入補搜'
+                      })
+                    }
+                  >
+                    重試
+                  </button>
+                )}
+                <button
+                  className="text"
+                  onClick={() =>
+                    run('移除補搜', async () => {
+                      await api('/watches/' + w.id, 'DELETE')
+                      return '已移除'
+                    })
+                  }
+                >
+                  移除
+                </button>
+              </div>
+            </div>
+          ))
+        ) : (
+          <p className="muted">目前沒有補搜項目。</p>
+        )
+      ) : (
+        <Loading {...log} />
+      )}
+    </Modal>
+  )
+}
+
+function WatchAction({ term }: { term: string }) {
+  const { run, revision, busy } = useApp()
+  const log = useData<Watch[]>('/watches', revision)
+  if (!log.data) return null
+  const queued = log.data.find((w) => w.term.toLowerCase() === term.toLowerCase())
+  if (queued && queued.status !== 'given_up')
+    return (
+      <p className="muted">
+        「{queued.term}」{watchStatus[queued.status]}，{watchNote(queued)}。
+        <button
+          className="text"
+          onClick={() =>
+            run('取消補搜', async () => {
+              await api('/watches/' + queued.id, 'DELETE')
+              return '已取消補搜'
+            })
+          }
+        >
+          取消
+        </button>
+      </p>
+    )
+  return (
+    <button
+      disabled={!!busy}
+      onClick={() =>
+        run('列入補搜', async () => {
+          await api('/watches', 'POST', { term })
+          return '已列入下一輪補搜'
+        })
+      }
+    >
+      <SearchCheck />
+      列入下一輪補搜
+    </button>
+  )
+}
+
+export function FoundWatches() {
+  const { run, revision } = useApp()
+  const log = useData<Watch[]>('/watches', revision)
+  const found = log.data?.filter((w) => w.status === 'found') || []
+  if (!found.length) return null
+  return (
+    <section className="panel">
+      <h3>補搜找到了</h3>
+      {found.map((w) => (
+        <div key={w.id} className="between">
+          <a href={exploreLink(w.term)}>
+            「{w.term}」{w.found} 筆
+          </a>
+          <button
+            className="text"
+            onClick={() =>
+              run('移除補搜', async () => {
+                await api('/watches/' + w.id, 'DELETE')
+              })
+            }
+          >
+            知道了
+          </button>
+        </div>
+      ))}
+    </section>
+  )
+}
+
 export function Library({ library = false, query }: { library?: boolean; query: string }) {
   const { revision, topics, sync, busy } = useApp()
   const params = new URLSearchParams(query)
@@ -414,6 +556,7 @@ export function Library({ library = false, query }: { library?: boolean; query: 
   const value = (field: string) => params.get(field) || ''
   const [q, set] = useState(value('q'))
   const [miss, log] = useState(false)
+  const [watching, showWatches] = useState(false)
   const [show, toggle] = useState(['start', 'end', 'topic', 'read'].some((k) => params.has(k)))
   const base = library ? 'library' : 'explore'
   function update(changes: Record<string, string>) {
@@ -450,10 +593,16 @@ export function Library({ library = false, query }: { library?: boolean; query: 
         }
       >
         {!library && (
-          <button onClick={() => log(true)}>
-            <Plus />
-            記錄漏報
-          </button>
+          <>
+            <button onClick={() => showWatches(true)}>
+              <SearchCheck />
+              補搜清單
+            </button>
+            <button onClick={() => log(true)}>
+              <Plus />
+              記錄漏報
+            </button>
+          </>
         )}
       </Heading>
       {library && (
@@ -570,6 +719,8 @@ export function Library({ library = false, query }: { library?: boolean; query: 
                 <Send />
                 同步來源
               </button>
+            ) : value('q') ? (
+              <WatchAction term={value('q')} />
             ) : null
           }
         >
@@ -600,6 +751,7 @@ export function Library({ library = false, query }: { library?: boolean; query: 
         </div>
       )}
       {miss && <MissLog close={() => log(false)} />}
+      {watching && <WatchLog close={() => showWatches(false)} />}
     </>
   )
 }

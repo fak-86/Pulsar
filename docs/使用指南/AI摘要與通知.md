@@ -1,6 +1,6 @@
 # AI 摘要與通知
 
-第一次使用可保留 AI 摘要「停用」、Gmail 及 Discord 關閉。同步與週報仍可獨立運作。想先驗證介面與流程，可選「Mock」。兩者都不會呼叫生成式摘要模型或下載論文正文。
+第一次使用可保留 AI 摘要「停用」、Discord 通知關閉。同步與週報仍可獨立運作。想先驗證介面與流程，可選「Mock」。兩者都不會呼叫生成式摘要模型或下載論文正文。
 
 ## 設定順序
 
@@ -55,12 +55,11 @@
 
 | 管道 | 必填設定 | 檢查方式 |
 | --- | --- | --- |
-| Gmail | `gmail_sender`、`gmail_recipient`、`GMAIL_APP_PASSWORD` | 每欄只填一個完整信箱。使用 [Google 應用程式密碼](https://support.google.com/accounts/answer/185833)，請勿填入登入密碼。帳號需支援此功能。驗證失敗時確認帳號與應用程式密碼配對。 |
 | Discord | `discord_channel`、`DISCORD_BOT_TOKEN` | 在 [Developer Portal](https://discord.com/developers/applications) 建立 Bot，邀至指定伺服器，授予檢視頻道、傳送訊息及附加檔案權限。填入純數字頻道 ID 及 Bot Token，無須自行加上 Bot 前綴。 |
 
-Gmail 透過 TLS 連至 smtp.gmail.com 的 465 埠，內含純文字、HTML 閱讀版及完整 Markdown 附件。HTML 停用原始 HTML 與圖片，僅允許 HTTP(S) 連結。Discord 使用 [Create Message](https://docs.discord.com/developers/resources/message) 送出重點與完整附件，不觸發提及或預覽嵌入。兩者的重點連結會指向原始來源。
+目前只支援 Discord，Gmail 寄信功能已移除；舊設定或匯出檔中的 Gmail 欄位會被自動忽略。Discord 使用 [Create Message](https://docs.discord.com/developers/resources/message) 送出重點與完整附件，不觸發提及或預覽嵌入。重點連結會指向原始來源。
 
-正式週報以截止時間與管道記錄傳送狀態。重新產生同一期不會自動重送。網路中斷時先查寄件備份或頻道，確認未送達再手動重試。若程序意外中斷而狀態留在 `sending`，系統會阻止重送，以免重複投遞。
+正式週報以截止時間與管道記錄傳送狀態。重新產生同一期不會自動重送。網路中斷時先查頻道，確認未送達再手動重試。若程序意外中斷而狀態留在 `sending`，系統會阻止重送，以免重複投遞。
 
 ## 中文輸出的三種層次
 

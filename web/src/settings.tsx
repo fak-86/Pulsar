@@ -14,7 +14,6 @@ const names = {
 }
 const week = ['一', '二', '三', '四', '五', '六', '日']
 const secretFields = {
-  GMAIL_APP_PASSWORD: 'Gmail 應用程式密碼',
   DISCORD_BOT_TOKEN: 'Discord Bot Token',
   GITHUB_TOKEN: 'GitHub Token（選填）',
   X_BEARER_TOKEN: 'X Bearer Token（選填）',
@@ -414,24 +413,17 @@ function ConfigForm({ initial, tab }: { initial: Settings; tab: string }) {
     (k) =>
       JSON.stringify(cfg[k as keyof Settings]) !== JSON.stringify(initial[k as keyof Settings]),
   ) as (keyof Settings)[]
-  function test(key: string, label: string) {
+  function test(label: string) {
     return (
       <button
         type="button"
         disabled={!!busy || !!dirty.length}
         title={dirty.length ? '請先儲存變更' : label}
         onClick={() => {
-          if (
-            !confirm(
-              '發送真實測試訊息至 ' +
-                (key === 'gmail' ? cfg.gmail_recipient : cfg.discord_channel) +
-                '？',
-            )
-          )
-            return
+          if (!confirm('發送真實測試訊息至 ' + cfg.discord_channel + '？')) return
           run(
             label,
-            async () => (await api<{ message: string }>('/test/' + key, 'POST', {})).message,
+            async () => (await api<{ message: string }>('/test/discord', 'POST', {})).message,
           )
         }}
       >
@@ -506,30 +498,6 @@ function ConfigForm({ initial, tab }: { initial: Settings; tab: string }) {
       {tab === 'ai' && <AISources cfg={cfg} edit={edit} dirty={!!dirty.length} num={num} />}
       {tab === 'send' && (
         <>
-          <Section title="Gmail">
-            <Switch
-              label="排程出刊後寄送週報"
-              checked={cfg.gmail_enabled}
-              onChange={(gmail_enabled) => edit({ gmail_enabled })}
-            />
-            <div className="grid">
-              <TextField
-                label="寄件帳號"
-                type="email"
-                value={cfg.gmail_sender}
-                set={(gmail_sender) => edit({ gmail_sender })}
-                required={cfg.gmail_enabled}
-              />
-              <TextField
-                label="收件地址"
-                type="email"
-                value={cfg.gmail_recipient}
-                set={(gmail_recipient) => edit({ gmail_recipient })}
-                required={cfg.gmail_enabled}
-              />
-            </div>
-            <div>{test('gmail', '寄送測試郵件')}</div>
-          </Section>
           <Section title="Discord Bot">
             <Switch
               label="排程出刊後推送週報"
@@ -542,7 +510,7 @@ function ConfigForm({ initial, tab }: { initial: Settings; tab: string }) {
               set={(discord_channel) => edit({ discord_channel })}
               required={cfg.discord_enabled}
             />
-            <div>{test('discord', '發送測試訊息')}</div>
+            <div>{test('發送測試訊息')}</div>
           </Section>
           <Switch
             label="同步失敗時通知我"
@@ -552,7 +520,7 @@ function ConfigForm({ initial, tab }: { initial: Settings; tab: string }) {
           <small>
             先儲存變更，再進行測試。
             <a className="more" href="#settings/secrets">
-              設定應用程式密碼與 Bot Token
+              設定 Discord Bot Token
             </a>
           </small>
         </>

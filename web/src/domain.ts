@@ -90,6 +90,16 @@ export interface Source {
   error: string
   count: number
 }
+export interface Watch {
+  id: number
+  term: string
+  created: string
+  status: 'pending' | 'found' | 'given_up'
+  runs: number
+  last_run: string | null
+  found: number
+  error: string
+}
 export interface Miss {
   id: number
   url: string
@@ -129,10 +139,7 @@ export interface Settings {
   ai_order: string[]
   monthly_budget_usd: number
   fulltext: boolean
-  gmail_sender: string
-  gmail_recipient: string
   discord_channel: string
-  gmail_enabled: boolean
   discord_enabled: boolean
   notify_errors: boolean
 }

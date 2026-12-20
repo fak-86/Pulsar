@@ -20,7 +20,6 @@ NAMES = {
     "GEMINI_API_KEY",
     "NVIDIA_API_KEY",
     "DISCORD_BOT_TOKEN",
-    "GMAIL_APP_PASSWORD",
 }
 
 

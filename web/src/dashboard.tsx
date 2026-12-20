@@ -15,7 +15,7 @@ import type { Digest, Kind, Results, Source } from './domain'
 import { clock, day, shortDay, stamp, useData } from './api'
 import { Empty, Heading, Loading, TopicIcon, useApp } from './shared'
 import { Landscape } from './landscape'
-import { ItemList, KindPicker } from './library'
+import { FoundWatches, ItemList, KindPicker } from './library'
 
 function Cover({ digest }: { digest: Digest | null }) {
   const { busy, preview, status, sync } = useApp()
@@ -140,6 +140,7 @@ export function Dashboard() {
           )}
         </div>
         <aside className="insights">
+          <FoundWatches />
           <section className="panel">
             <div className="between">
               <h3>

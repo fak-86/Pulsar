@@ -204,11 +204,14 @@ def test_delivery_and_catch_up(database, monkeypatch):
     jobs.tick(database, END - DAY)
     assert not calls
     result = jobs.tick(database, END + WEEK)
-    assert len(result["published"]) == 2 and len(calls) == 4
+    # Settings saved before Gmail was removed still load, and only Discord sends.
+    assert len(result["published"]) == 2 and len(calls) == 2
+    assert {call[0] for call in calls} == {"discord"}
     jobs.tick(database, END + WEEK + timedelta(minutes=5))
     latest = reports.publish(database, END + WEEK, True)
-    assert reports.send_digest(database, latest, "gmail") == "此期已送出"
-    assert len(calls) == 4
+    assert reports.send_digest(database, latest, "discord") == "此期已送出"
+    assert len(calls) == 2
+    assert "gmail_enabled" not in db.settings(database).model_dump()
 
 
 def test_delivery_failed_requires_manual_retry(database, monkeypatch):
@@ -217,10 +220,10 @@ def test_delivery_failed_requires_manual_retry(database, monkeypatch):
 
     monkeypatch.setattr(notify, "send", failed)
     with pytest.raises(ValueError):
-        reports.deliver(database, "gmail", "x", "y", "z")
+        reports.deliver(database, "discord", "x", "y", "z")
     monkeypatch.setattr(notify, "send", lambda *a: None)
-    assert reports.deliver(database, "gmail", "x", "y", "z", True) == "請手動重試"
-    assert reports.deliver(database, "gmail", "x", "y", "z") == "已送出"
+    assert reports.deliver(database, "discord", "x", "y", "z", True) == "請手動重試"
+    assert reports.deliver(database, "discord", "x", "y", "z") == "已送出"
 
 
 def test_feedback_dates_search_and_versions(client, database):

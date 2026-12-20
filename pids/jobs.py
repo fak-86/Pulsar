@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 
 from . import db as store
-from . import library, reports, sources
+from . import library, reports, sources, watch
 from .schema import DAY, WEEK, iso, now
 
 log = logging.getLogger(__name__)
@@ -72,6 +72,11 @@ def sync(db, source_id=None, *, due=False, stamp=None, lookback=None):
                            ON CONFLICT(id) DO UPDATE SET last_attempt=excluded.last_attempt,error=excluded.error""",
                     (src.id, iso(stamp), error),
                 )
+    if source_id is None and tasks:
+        try:
+            watch.run(db, stamp)
+        except Exception as exc:  # noqa: BLE001 - follow-up searches never fail a sync
+            log.warning("補搜未完成 (%s)", type(exc).__name__)
     success = len(tasks) - len(failures)
     if tasks:
         db.execute(
@@ -97,7 +102,7 @@ def tick(db, stamp=None):
         cutoff -= WEEK
     stats = sync(db, due=not pending, stamp=stamp, lookback=pending[-1] - WEEK if pending else None)
     published = []
-    channels = [ch for ch in ("gmail", "discord") if getattr(cfg, ch + "_enabled")]
+    channels = ["discord"] if cfg.discord_enabled else []
     for end in reversed(pending):
         issue = reports.publish(db, end)
         published.append(issue["id"])

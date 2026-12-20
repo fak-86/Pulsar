@@ -110,19 +110,23 @@ def repositories(source: Source, topics: list[Topic], since: datetime) -> list[C
             created = datetime.fromisoformat(repo["created_at"])
             if created < since or repo.get("private", True) or repo.get("fork"):
                 continue
-            meta = _metadata(repo)
-            excerpt = compact(repo.get("description") or "")
-            key = f"github:{repo['id']}"
-            results[key] = Candidate(
-                key=key,
-                kind="repo",
-                title=repo["full_name"],
-                url=meta["repo_url"],
-                published=created,
-                event_type="created",
-                tags=repo.get("topics", []),
-                links=references(excerpt),
-                excerpt=excerpt,
-                meta={**meta, "discovery": discovery},
-            )
+            found = candidate(repo, discovery)
+            results[found.key] = found
     return list(results.values())
+
+
+def candidate(repo: dict, discovery: bool = False) -> Candidate:
+    meta = _metadata(repo)
+    excerpt = compact(repo.get("description") or "")
+    return Candidate(
+        key=f"github:{repo['id']}",
+        kind="repo",
+        title=repo["full_name"],
+        url=meta["repo_url"],
+        published=datetime.fromisoformat(repo["created_at"]),
+        event_type="created",
+        tags=repo.get("topics", []),
+        links=references(excerpt),
+        excerpt=excerpt,
+        meta={**meta, "discovery": discovery},
+    )
