@@ -16,3 +16,7 @@ dist/
 .playwright/
 .qa/
 web/.npm-cache/
+
+# 私人內容，不上傳
+待改.md
+docs/專案紀錄/
