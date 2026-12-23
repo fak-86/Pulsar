@@ -12,7 +12,7 @@ import httpx
 import pytest
 
 from pids import sources
-from pids.schema import Source, Topic
+from pids.schema import DAY, Source, Topic, now
 from pids.sources import SourceError, arxiv, feeds, github, network
 
 SINCE = datetime(2026, 1, 1, tzinfo=UTC)
@@ -267,3 +267,106 @@ def test_hn_keeps_both_links_and_labels_share_date(monkeypatch):
     (item,) = sources.collect(by_kind("hn"), [], SINCE)
     assert item.event_type == "shared" and item.url == "https://tool.org"
     assert item.links == ["https://news.ycombinator.com/item?id=42"] and item.meta["votes"] == 50
+
+
+FEED = b"""<rss version="2.0"><channel><title>Blog</title><item><title>Launch</title>
+<link>https://example.org/launch</link><pubDate>Mon, 21 Dec 2026 00:00:00 GMT</pubDate>
+</item></channel></rss>"""
+
+
+@pytest.mark.parametrize(
+    ("url", "feed", "page"),
+    [
+        ("https://blogs.nvidia.com.tw/", "https://blogs.nvidia.com.tw/feed/", b""),
+        ("https://developer.nvidia.com/", "https://developer.nvidia.com/blog/feed", b""),
+        ("https://www.nvidia.com/zh-tw/", "https://nvidianews.nvidia.com/releases.xml", b""),
+        (
+            "https://example.org/blog",
+            "https://example.org/posts.xml",
+            (
+                b'<link rel="alternate" type="application/rss+xml" href="/comments.xml">'
+                b'<link rel="alternate" type="application/rss+xml" href="/posts.xml">'
+            ),
+        ),
+        ("https://example.org/news", "https://example.org/news/feed", b"<p>No feed announced</p>"),
+        ("https://example.org/feed", "https://example.org/feed", b""),
+    ],
+)
+def test_web_page_address_finds_its_feed(url, feed, page, monkeypatch):
+    def fetch(address, **kwargs):
+        if address == feed:
+            return FEED
+        if address == url:
+            return b"<!doctype html><html><head>" + page + b"</head><body>Home</body></html>"
+        raise SourceError("404")
+
+    monkeypatch.setattr(feeds, "fetch", fetch)
+    source = Source(name="site", kind="rss", url=url)
+    assert [i.title for i in sources.collect(source, [], SINCE)] == ["Launch"]
+
+
+def test_web_page_without_a_feed_says_so(monkeypatch):
+    monkeypatch.setattr(feeds, "fetch", lambda *a, **k: b"<html><body>Home</body></html>")
+    with pytest.raises(SourceError, match="一般網頁"):
+        sources.collect(Source(name="x", kind="rss", url="https://example.org/"), [], SINCE)
+
+
+def test_star_threshold_and_older_projects(monkeypatch):
+    stamp = now()
+    queries = []
+
+    def project(key, stars, days):
+        created = (stamp - days * DAY).astimezone(UTC).isoformat()
+        return dict(REPO, id=key, stargazers_count=stars, created_at=created)
+
+    def api(url):
+        params = parse_qs(urlsplit(url).query)
+        queries.append(params["q"][0])
+        if "pushed:" in queries[-1] and ".." in queries[-1]:
+            assert params["sort"] == ["updated"]
+            return {"items": [project(5, 30, 200), project(6, 9000, 400)]}
+        if ".." in queries[-1]:
+            return {"items": [project(3, 40, 10), project(4, 9, 10)]}
+        return {"items": [project(1, 20, 1), project(2, 19, 1)]}
+
+    monkeypatch.setattr(github, "_api", api)
+    topics = [Topic(name=str(n), keywords=[f"word{n}"]) for n in range(3)]
+    since = stamp - 2 * DAY
+
+    def keys(query="", floor=20):
+        queries.clear()
+        source = by_kind("github").model_copy(update={"query": query})
+        return {c.key for c in sources.collect(source, topics, since, floor)}
+
+    # A project below the threshold waits. One that reached it since, and a maintained one
+    # that is up to a year old, are picked up.
+    assert keys() == {"github:1", "github:3", "github:5"}
+    assert len(queries) == 3 + 2 * github.RECHECKS
+    assert all("stars:>=20" in q for q in queries)
+    assert keys("active") == {"github:1"} and len(queries) == 1
+    assert keys(floor=0) == {"github:1", "github:2"} and "stars:" not in queries[0]
+    # The user's own condition wins.
+    assert keys("robot stars:>5") == {"github:1", "github:2"} and queries[0].count("stars:") == 1
+
+
+def test_searches_wait_for_the_quota(monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(github, "_searches", [])
+    monkeypatch.setattr(github.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(github.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    for _ in range(9):
+        github._wait(9)
+    assert clock[0] == 1000
+    github._wait(9)
+    assert clock[0] == 1061
+
+
+def test_failed_recheck_keeps_new_projects(monkeypatch):
+    def api(url):
+        if ".." in parse_qs(urlsplit(url).query)["q"][0]:
+            raise SourceError("quota")
+        return {"items": [dict(REPO, created_at=now().astimezone(UTC).isoformat())]}
+
+    monkeypatch.setattr(github, "_api", api)
+    topics = [Topic(name="x", keywords=["agent"])]
+    assert len(sources.collect(by_kind("github"), topics, now() - DAY, 20)) == 1

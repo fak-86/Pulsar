@@ -5,8 +5,8 @@ from datetime import datetime, timedelta
 import pytest
 from fastapi.testclient import TestClient
 
-from pids import api, credentials, db, jobs, library, notify, reports, sources
-from pids.schema import DAY, TZ, WEEK, Candidate, Settings, iso, now
+from pids import api, credentials, db, jobs, library, notify, ranking, reports, sources
+from pids.schema import DAY, TZ, WEEK, Candidate, Settings, iso
 
 END = datetime(2026, 12, 20, 20, tzinfo=TZ)
 
@@ -178,7 +178,32 @@ def test_late_and_release(database):
     database.execute("UPDATE events SET collected=?", (iso(END - DAY),))
     issue = reports.publish(database, END)
     assert issue["count"] == 2
-    assert "前期補收" in issue["markdown"] and "新版發布" in issue["markdown"]
+    assert "較早發布" in issue["markdown"] and "新版發布" in issue["markdown"]
+    assert reports.publish(database, END + WEEK)["count"] == 0
+
+
+def test_older_project_is_introduced_once(database):
+    jobs.sync(database)
+
+    def project(key, stars, age):
+        created = END - age * DAY
+        return event(
+            key,
+            kind="repo",
+            event_type="created",
+            published=created,
+            title="Volleyball " + key,
+            url="https://github.com/demo/" + key,
+            meta={"stars": stars},
+        )
+
+    insert(database, project("steady", 40, 200), project("few", 5, 200), project("old", 90, 500))
+    database.execute("UPDATE events SET collected=?", (iso(END - DAY),))
+    assert [i["key"] for i in reports.generate(database, END - WEEK, END)["items"]] == ["steady"]
+    issue = reports.publish(database, END)
+    assert [i["key"] for i in issue["items"]] == ["steady"]
+    assert "第一次介紹給你" in issue["markdown"] and "建立" in issue["markdown"]
+    database.execute("UPDATE events SET collected=?", (iso(END + DAY),))
     assert reports.publish(database, END + WEEK)["count"] == 0
 
 
@@ -209,8 +234,11 @@ def test_delivery_and_catch_up(database, monkeypatch):
     assert {call[0] for call in calls} == {"discord"}
     jobs.tick(database, END + WEEK + timedelta(minutes=5))
     latest = reports.publish(database, END + WEEK, True)
-    assert reports.send_digest(database, latest, "discord") == "此期已送出"
+    # Automatic runs never repeat a period, but pressing send always delivers.
+    assert reports.send_digest(database, latest, "discord", automatic=True) == "此期已送出"
     assert len(calls) == 2
+    assert reports.send_digest(database, latest, "discord") == "已再次送出"
+    assert len(calls) == 3
     assert "gmail_enabled" not in db.settings(database).model_dump()
 
 
@@ -258,17 +286,156 @@ def test_feedback_dates_search_and_versions(client, database):
         assert library.query(reopened, saved=True)["items"][0]["feedback"]["note"] == "中文"
 
 
-def test_learning_waits(database):
+def test_learning_starts_small_and_grows(database):
     insert(database, event())
     library.feedback(database, 1, {"rating": "useful"})
     topics = db.configs(database, "topics")
+    taste = library.learning(database, topics)
+    assert taste == {"電腦視覺": 0.2, ("kind", "paper"): 0.2}
+    # A title word counts once two items agree on it.
+    insert(database, event("b", title="Volleyball referee"), event("c", title="Volleyball coach"))
+    library.feedback(database, 2, {"saved": True})
+    taste = library.learning(database, topics)
+    assert taste["電腦視覺"] == 0.33 and taste[("word", "volleyball")] == 0.33
+    assert ("word", "referee") not in taste
+    item = library.query(database, item_id=3)["items"][0]
+    plain = dict(item)
+    ranking.score(plain, topics, db.settings(database), {})
+    assert item["score"] == round(plain["score"] + 0.82, 2)
+    assert "喜好" not in item["reason"] and "屬於你追蹤的「電腦視覺」" in item["reason"]
+
+
+def test_saving_counts_as_interest(database):
+    insert(database, event(), event("b"))
+    library.feedback(database, 1, {"saved": True})
+    library.feedback(database, 2, {"later": True})
+    topics = db.configs(database, "topics")
+    # The reading list says nothing about taste, so only the saved item counts.
+    assert library.learning(database, topics)["電腦視覺"] == 0.2
+    library.feedback(database, 1, {"saved": False})
     assert not library.learning(database, topics)
-    database.execute("UPDATE ratings SET created=?", (iso(now() - WEEK * 5),))
-    assert 0 < library.learning(database, topics)["電腦視覺"] < 1
 
 
-def test_configuration_and_rollback(client):
-    cfg = client.get("config").json()
+def test_news_leads_with_announcements_outside_any_topic(database):
+    titles = ["Introducing Model 9", "How Acme uses Model 9", "Voice 2 is available", "Meet Orbit"]
+    insert(
+        database,
+        *[
+            event(f"n{i}", kind="news", title=t, excerpt="", published=END - DAY * (i + 1))
+            for i, t in enumerate(titles)
+        ],
+        event("paper"),
+    )
+    digest = reports.generate(database, END - WEEK, END)
+    # One source gives at most two, and a launch beats a customer story.
+    assert [(i["key"], i["section"]) for i in digest["items"]] == [
+        ("n0", "新聞"),
+        ("n2", "新聞"),
+        ("paper", "電腦視覺"),
+    ]
+    assert [s["topic"] for s in digest["sections"]] == ["新聞", "電腦視覺"]
+    assert digest["markdown"].index("一分鐘看完") < digest["markdown"].index("## 新聞")
+    db.put(database, "settings", {"news_limit": 0})
+    assert reports.generate(database, END - WEEK, END)["count"] == 1
+
+
+def test_editor_chooses_and_overview_covers_the_whole_week(database, monkeypatch):
+    insert(
+        database,
+        *[event(f"p{n}", title=f"Volleyball study {n}") for n in range(30)],
+        *[event(f"r{n}", kind="repo", title=f"Volleyball app {n}") for n in range(30)],
+    )
+    offers, weeks = [], []
+
+    def choose(offered, limit, settings, conn, kind):
+        offers.append(offered)
+        return [[len(offered) - 1, "把球賽變成動畫。"], [99, "不存在"], [0, ""]]
+
+    def overview(name, entries, total, settings, conn):
+        weeks.append((name, len(entries), total))
+        terms = [{"term": "POMDP", "meaning": "資訊不完整時做決定的方法"}]
+        return {"events": ["大家都在做排球分析。"], "terms": terms}
+
+    monkeypatch.setattr(reports.ai, "choose", choose)
+    monkeypatch.setattr(reports.ai, "overview", overview)
+    digest = reports.generate(database, END - WEEK, END)
+    # Papers and projects are both on offer, and an unusable position is ignored.
+    assert len(offers) == 1 and {i["kind"] for i in offers[0]} == {"paper", "repo"}
+    picked = [offers[0][-1]["key"], offers[0][0]["key"]]
+    assert [i["key"] for i in digest["items"]] == picked
+    # The editor's sentence replaces the keyword explanation, which remains the fallback.
+    assert digest["items"][0]["reason"] == "把球賽變成動畫。"
+    assert digest["items"][1]["reason"].startswith("屬於你追蹤的「電腦視覺」")
+    assert "**為什麼推薦**　把球賽變成動畫。" in digest["markdown"]
+    # All 60 collected items are behind the overview, not only the two chosen.
+    assert weeks == [("電腦視覺", 60, {"paper": 30, "repo": 30})]
+    assert "60 則情報" in digest["sections"][0]["basis"]
+    assert "- **POMDP**：資訊不完整" in digest["markdown"]
+    _opening, week, *items = reports.posts(digest, db.settings(database))
+    assert week[0] is None and "本週大事" in week[1] and "||資訊不完整時做決定的方法||" in week[1]
+    assert len(items) == 2
+
+
+def test_popular_finds_outside_the_topics_need_an_editor(database, monkeypatch):
+    def project(key, stars, **values):
+        meta = {"stars": stars}
+        return event(
+            key,
+            kind="repo",
+            title=f"{key} radio",
+            excerpt="An LTE radio without a modem",
+            meta=meta,
+            **values,
+        )
+
+    insert(database, project("small", 9), project("big", 8000), project("mid", 300))
+    insert(database, event("blank", kind="repo", title="Blank", excerpt="", meta={"stars": 9000}))
+    # Stars can be bought, so nothing is promoted on stars alone.
+    assert reports.generate(database, END - WEEK, END)["count"] == 0
+    seen = []
+
+    def choose(offered, limit, settings, conn, kind):
+        seen.append((kind, [i["key"] for i in offered]))
+        return [[0, "五美元晶片就能連上行動網路。"]]
+
+    monkeypatch.setattr(reports.ai, "choose", choose)
+    db.put(database, "settings", {"topic_limit": 1})
+    digest = reports.generate(database, END - WEEK, END)
+    assert seen == [("find", ["big", "mid"])]
+    assert [(i["key"], i["kind"], reports.section_of(i)) for i in digest["items"]] == [
+        ("big", "repo", "意外發現")
+    ]
+
+
+def test_reason_names_a_similar_liked_item_and_follows_the_item(database):
+    insert(
+        database,
+        event("liked", title="CoWorld: world model for volleyball", published=END - 3 * WEEK),
+        event("near", title="JEPath: a world model with volleyball"),
+        event("far", title="Pose estimation at sea", excerpt="Boats"),
+    )
+    library.feedback(database, 1, {"rating": "useful"})
+    digest = reports.generate(database, END - WEEK, END, official=True)
+    reasons = {i["key"]: i["reason"] for i in digest["items"]}
+    assert "你標過「值得讀」的〈CoWorld〉也和「排球、世界模型」有關。" in reasons["near"]
+    assert "CoWorld" not in reasons["far"]
+    # The library shows the same reason, and items that were never chosen have no `why`.
+    found = {i["key"]: i for i in library.query(database)["items"]}
+    assert found["near"]["reason"] == reasons["near"] and "why" not in found["liked"]
+    db.put(database, "settings", {"learn": False})
+    plain = reports.generate(database, END - WEEK, END)["items"]
+    assert not any("CoWorld" in i["reason"] for i in plain)
+
+
+def test_reasons_in_older_issues_are_put_in_plain_words(database):
+    insert(database, event())
+    digest = reports.generate(database, END - WEEK, END, official=True)
+    old = [digest["items"][0] | {"reason": "前期補收 · 命中 volleyball · 相關 5 / 優先 5"}]
+    database.execute("UPDATE digests SET snapshot=?", (db.dumps(old),))
+    assert reports.fetch(database)["items"][0]["reason"] == "提到你關注的 volleyball。"
+
+
+def test_configuration(client):
     assert client.post("topics", json={"name": "新主題", "priority": 6}).status_code == 422
     key = client.post("topics", json={"name": "新主題"}).json()["id"]
     assert client.post("topics", json={"name": "新主題"}).status_code == 409
@@ -288,22 +455,21 @@ def test_configuration_and_rollback(client):
     )
     assert client.put("settings", json={"weekly_time": "24:00"}).status_code == 422
     assert client.put("settings", json={"min_score": 10}).json()["min_score"] == 10
-    bad = cfg | {"topics": cfg["topics"] * 2}
-    assert client.put("config", json=bad).status_code == 409
     assert len(client.get("topics").json()) == 5
-    assert client.put("config", json=cfg).status_code == 200
-    assert len(client.get("topics").json()) == 4 and len(client.get("projects").json()) == 0
+    # Replacing every setting from a file was removed: a profile could redirect a stored key.
+    assert client.get("config").status_code in (404, 405)
+    assert client.put("config", json={}).status_code in (404, 405)
     assert client.post("backup").status_code == 200
 
 
 def test_secrets_and_origin(client, monkeypatch):
     monkeypatch.setenv("GITHUB_TOKEN", "")
     assert client.put("secrets", json={"GITHUB_TOKEN": "demo-private"}).json()["GITHUB_TOKEN"]
-    for path in ["secrets", "config", "settings", "status"]:
+    for path in ["secrets", "settings", "status"]:
         assert "demo-private" not in client.get(path).text
     assert client.put("secrets", json={"PATH": "x"}).status_code == 422
     assert client.post("sync", headers={"Origin": "https://example.org"}).status_code == 403
-    assert client.get("config", headers={"Host": "example.org"}).status_code == 400
+    assert client.get("settings", headers={"Host": "example.org"}).status_code == 400
     assert client.post("sync", headers={"Origin": "http://127.0.0.1:8765"}).status_code == 200
     with db.exclusive():
         assert client.post("sync").status_code == 409
@@ -323,3 +489,67 @@ def test_api_preview(client, database):
     assert client.post("publish", json={"regenerate": True}).json()["version"] == 2
     assert len(client.get("digests").json()) == 2
     assert client.get("digests/latest").json()["version"] == 2
+
+
+def test_delete_digest(client, database):
+    insert(database, event())
+    old = reports.publish(database, END)
+    new = reports.publish(database, END, True)
+    archive = db.folder() / "digests"
+    assert len(list(archive.glob("*.md"))) == 2
+    assert client.delete(f"digests/{old['id']}").status_code == 204
+    assert [d["version"] for d in client.get("digests").json()] == [2]
+    assert client.get(f"digests/{old['id']}").status_code == 404
+    assert client.delete(f"digests/{old['id']}").status_code == 404
+    assert [p.name for p in archive.glob("*.md")] == [reports.archived(new).name]
+    # The issue's events become available to whatever issue is produced next.
+    assert client.delete(f"digests/{new['id']}").status_code == 204
+    assert client.get("digests/latest").json() is None
+    assert not database.execute("SELECT count(*) FROM included").fetchone()[0]
+    assert not list(archive.glob("*.md"))
+    assert reports.publish(database, END)["count"] == 1
+
+
+def test_opening_an_item_writes_its_brief_once(client, database, monkeypatch):
+    insert(database, event("a"), event("b"))
+    calls = []
+
+    def summarize(item, settings, projects, conn):
+        calls.append(item["key"])
+        if item["key"] == "b":
+            return {**library.basic(item), "error": "額度不足"}
+        details = {"這次有什麼不同": "擋住時也認得出是誰。"}
+        return {"summary": "電腦跟得上球員。", "basis": "全文", "details": details, "terms": []}
+
+    monkeypatch.setattr(api.ai, "summarize", summarize)
+    # Nothing is asked of a model until AI is enabled.
+    assert client.post("items/1/brief").json()["details"] == {} and not calls
+    source = {"id": "nvidia", "kind": "nvidia", "model": "m"}
+    db.put(
+        database,
+        "settings",
+        {"ai_mode": "enabled", "ai_sources": [source], "ai_order": ["nvidia"]},
+    )
+    assert client.get("items/1").json()["writable"] and not calls
+    assert client.post("items/1/brief").json()["summary"] == "電腦跟得上球員。"
+    assert client.post("items/1/brief").json()["details"]["這次有什麼不同"]
+    assert calls == ["a"] and not client.get("items/1").json()["writable"]
+    assert library.query(database, q="認得出是誰")["total"] == 1
+    # A failure is reported and not kept, so opening the item again retries.
+    assert client.post("items/2/brief").json()["error"] == "額度不足"
+    assert client.get("items/2").json()["writable"]
+    assert client.post("items/99/brief").status_code == 404
+
+
+def test_translated_excerpt_is_kept_without_replacing_the_title(client, database, monkeypatch):
+    insert(database, event("a"))
+    runs = []
+
+    def lines(texts):
+        runs.append(texts)
+        return ["球員追蹤的新方法。" for _ in texts]
+
+    monkeypatch.setattr(api.translate, "cached_lines", lambda *a: lines(a[-1]))
+    first = client.get("items/1").json()
+    assert "機器翻譯" in first["basis"] and first["display_title"] == ""
+    assert client.get("items/1").json()["basis"] == first["basis"] and len(runs) == 1

@@ -208,6 +208,12 @@ def lines(texts):
     return result
 
 
+_METHOD = re.compile(r"\b(?:propose|introduce|present|develop|design|proposed)\b", re.IGNORECASE)
+_EVIDENCE = re.compile(
+    r"\b(?:results|show|achieve|outperforms?|demonstrate|experiments)\b", re.IGNORECASE
+)
+
+
 def excerpts(item):
     raw = re.sub(r"https?://\S+", "", item.get("excerpt", ""))
     raw = " ".join(raw.split())
@@ -226,28 +232,8 @@ def excerpts(item):
         return [item["title"].removeprefix("Show HN: ")]
     if item["kind"] != "paper":
         return parts[:2]
-    method = next(
-        (
-            p
-            for p in parts
-            if re.search(
-                r"\b(?:propose|introduce|present|develop|design|proposed)\b", p, re.IGNORECASE
-            )
-        ),
-        None,
-    )
-    evidence = next(
-        (
-            p
-            for p in reversed(parts)
-            if re.search(
-                r"\b(?:results|show|achieve|outperforms?|demonstrate|experiments)\b",
-                p,
-                re.IGNORECASE,
-            )
-        ),
-        None,
-    )
+    method = next((p for p in parts if _METHOD.search(p)), None)
+    evidence = next((p for p in reversed(parts) if _EVIDENCE.search(p)), None)
     return list(
         dict.fromkeys(
             p for p in [parts[0] if parts and len(parts[0]) <= 190 else None, method, evidence] if p
@@ -264,16 +250,33 @@ def enrich(item, result):
         title = tail
     else:
         prefix = ""
+    originals = excerpts(item)
     try:
         translated, *sentences = cached_lines(
-            str(target()), os.getenv("PULSAR_TRANSLATE", "1"), (title, *excerpts(item))
+            str(target()), os.getenv("PULSAR_TRANSLATE", "1"), (title, *originals)
         )
     except (OSError, RuntimeError, ValueError, ImportError, IndexError) as exc:
         log.warning("離線翻譯失敗 (%s)", type(exc).__name__)
         return result
-    sentences = [
-        s if s.endswith(("？", "！", "?", "!")) else s.rstrip("。.") + "。" for s in sentences if s
+    finish = [
+        (o, s if s.endswith(("？", "！", "?", "!")) else s.rstrip("。.") + "。")
+        for o, s in zip(originals, sentences, strict=True)
+        if s
     ]
+    sentences = [s for _, s in finish]
+    points = {}
+    if item["kind"] == "paper":
+        # Machine-translated method and result sentences become the 做了什麼 and 發現 points;
+        # the opening sentence stays as the summary.
+        rest = []
+        for index, (original, sentence) in enumerate(finish):
+            if index and _METHOD.search(original):
+                points.setdefault("做了什麼", []).append(sentence.replace("我們", "作者"))
+            elif index and _EVIDENCE.search(original):
+                points.setdefault("發現", []).append(sentence.replace("我們", "作者"))
+            else:
+                rest.append(sentence)
+        sentences = rest or sentences
     if not sentences and not translated:
         return result
     result = result.copy()
@@ -299,6 +302,8 @@ def enrich(item, result):
                 "我們", "作者"
             )
         result["summary"] = attribution + content
+    if points:
+        result["details"] = points
     basis = "僅根據摘要整理" if item["kind"] == "paper" else "來源摘錄"
     result["basis"] = basis + " · 本機機器翻譯，請核對原文與數字"
     return result

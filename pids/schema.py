@@ -18,6 +18,7 @@ from pydantic import (
 TZ = ZoneInfo("Asia/Taipei")
 DAY = timedelta(days=1)
 WEEK = 7 * DAY
+YEAR = 365 * DAY
 Name = Annotated[str, StringConstraints(min_length=1, max_length=160, strip_whitespace=True)]
 Clock = Annotated[str, StringConstraints(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")]
 Weight = Annotated[float, Field(ge=0, le=10, allow_inf_nan=False)]
@@ -133,6 +134,9 @@ class Settings(Config):
     weekday: int = Field(default=6, ge=0, le=6)
     min_score: float = Field(default=8, ge=0, le=140)
     topic_limit: int = Field(default=3, ge=1, le=10)
+    news_limit: int = Field(default=5, ge=0, le=10)
+    repo_min_stars: int = Field(default=20, ge=0, le=10_000_000)
+    fork_min_stars: int = Field(default=1000, ge=0, le=10_000_000)
     weight_relevance: Weight = 1
     weight_priority: Weight = 1
     weight_code: Weight = 1
@@ -145,7 +149,11 @@ class Settings(Config):
     fulltext: bool = True
     discord_enabled: bool = False
     discord_channel: str = Field(default="", pattern=r"^\d{0,24}$")
+    discord_inbox: bool = True
     notify_errors: bool = False
+    cleanup_enabled: bool = True
+    cleanup_days: int = Field(default=14, ge=7, le=3650)
+    cleanup_keep: int = Field(default=100, ge=0, le=100_000)
 
     @model_validator(mode="before")
     @classmethod
@@ -209,13 +217,6 @@ class Miss(Config):
     url: str = Field(max_length=2048)
     note: str = Field(default="", max_length=4000)
     _url = field_validator("url")(public_link)
-
-
-class Bundle(Config):
-    settings: Settings
-    topics: list[Topic]
-    sources: list[Source]
-    projects: list[Project]
 
 
 def initial_topics():

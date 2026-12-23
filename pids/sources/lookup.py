@@ -16,6 +16,7 @@ from .network import fetch
 
 HN = "https://hn.algolia.com/api/v1/search"
 LIMIT = 20
+FALLBACK = 3
 
 
 def clean(term: str) -> str:
@@ -75,6 +76,19 @@ def _hn(term: str) -> list[Candidate]:
             )
         )
     return results
+
+
+def notable(candidates: list[Candidate], min_stars: int) -> list[Candidate]:
+    """Apply the star threshold, but never leave a queued term without its best projects.
+
+    When no project reaches the threshold, the FALLBACK most starred ones are kept.
+    """
+    repos = [c for c in candidates if c.kind == "repo"]
+    kept = [c for c in repos if c.meta["stars"] >= min_stars]
+    if not kept:
+        kept = sorted(repos, key=lambda c: c.meta["stars"], reverse=True)[:FALLBACK]
+    keys = {c.key for c in kept}
+    return [c for c in candidates if c.kind != "repo" or c.key in keys]
 
 
 SEARCHES = {"GitHub": _github, "arXiv": _arxiv, "Hacker News": _hn}

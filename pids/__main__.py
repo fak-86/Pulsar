@@ -5,13 +5,12 @@ import logging
 import socket
 import sys
 from logging.handlers import RotatingFileHandler
-from pathlib import Path
 
 import uvicorn
 
 from . import credentials, jobs, reports
 from . import db as store
-from .schema import WEEK, Bundle, now
+from .schema import WEEK, now
 
 
 def main():
@@ -25,8 +24,6 @@ def main():
         commands.add_parser(cmd)
     publish = commands.add_parser("publish", help="Archive latest closed period without sending")
     publish.add_argument("--regenerate", action="store_true")
-    for cmd in ["export", "import"]:
-        commands.add_parser(cmd).add_argument("file", type=Path)
     args = parser.parse_args()
     store.folder().mkdir(exist_ok=True, parents=True)
     handlers = [
@@ -89,12 +86,6 @@ def main():
                 print(store.folder())
             case "backup":
                 print(store.backup(db))
-            case "export":
-                args.file.write_text(store.export(db).model_dump_json(indent=2), encoding="utf-8")
-            case "import":
-                bundle = Bundle.model_validate_json(args.file.read_text(encoding="utf-8-sig"))
-                print("Backup:", store.backup(db))
-                store.restore(db, bundle)
             case "sync":
                 result = jobs.sync(db)
                 print(store.dumps(result))

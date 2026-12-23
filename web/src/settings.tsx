@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
-import { Archive, Download, FlaskConical, Power, RefreshCw, Trash2, Upload } from 'lucide-react'
-import { api, day, download, errorMessage, stamp, useData } from './api'
+import { Archive, FlaskConical, Power, RefreshCw, Trash2 } from 'lucide-react'
+import { api, errorMessage, stamp, useData } from './api'
 import { Heading, Loading, Save, Switch, TextField, useApp } from './shared'
 import { AISources } from './aisources'
 import type { Settings, Startup, Usage } from './domain'
@@ -242,6 +242,76 @@ function Deliveries() {
   )
 }
 
+function Inbox() {
+  const { run, revision, busy } = useApp()
+  const { data } = useData<{ checked: string | null; error: string }>('/inbox', revision)
+  if (!data) return null
+  return (
+    <div className="stack">
+      {data.error && <div className="error">{data.error}</div>}
+      <div className="between">
+        <small>{data.checked ? '上次讀取 ' + stamp(data.checked) : '尚未讀取過頻道'}</small>
+        <button
+          type="button"
+          className="text"
+          disabled={!!busy}
+          onClick={() =>
+            run('讀取 Discord', async () => {
+              const result = await api<{ saved: number; queued: number; error: string }>(
+                '/inbox',
+                'POST',
+                {},
+              )
+              if (result.error) throw new Error(result.error)
+              return `已讀取頻道，新增收藏 ${result.saved} 則、待查 ${result.queued} 項`
+            })
+          }
+        >
+          <RefreshCw />
+          立即讀取
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function Cleanup() {
+  const { run, revision, busy } = useApp()
+  const { data, ...state } = useData<{ removable: number; last: string | null }>(
+    '/cleanup',
+    revision,
+  )
+  return (
+    <Section title="清理舊情報">
+      {data ? (
+        <>
+          <p>
+            依「排程與排序 → 定期清理」的規則，目前有 {data.removable.toLocaleString()} 則可以清理。
+            {data.last && ' 上次清理 ' + stamp(data.last) + '。'}
+          </p>
+          <div>
+            <button
+              disabled={!!busy || !data.removable}
+              onClick={() => {
+                if (!confirm('刪除 ' + data.removable + ' 則舊情報？刪除後只能從備份還原。')) return
+                run('清理舊情報', async () => {
+                  const { removed } = await api<{ removed: number }>('/cleanup', 'POST', {})
+                  return '已清理 ' + removed + ' 則舊情報'
+                })
+              }}
+            >
+              <Trash2 />
+              立即清理
+            </button>
+          </div>
+        </>
+      ) : (
+        <Loading {...state} />
+      )}
+    </Section>
+  )
+}
+
 function Keys() {
   const { run, revision, busy } = useApp()
   const keys = useData<Record<string, boolean>>('/secrets', revision)
@@ -272,8 +342,7 @@ function Keys() {
     >
       <Section title="通知與情報來源金鑰">
         <p>
-          只填寫需要更換的欄位。既有的值不回傳至瀏覽器，也不會包含在設定匯出檔。AI
-          模型的網址與金鑰請到
+          只填寫需要更換的欄位。既有的值不回傳至瀏覽器。AI 模型的網址與金鑰請到
           <a className="more" href="#settings/ai">
             AI 來源
           </a>
@@ -320,7 +389,6 @@ function Keys() {
 }
 function Data() {
   const { run, busy } = useApp()
-  const [file, pick] = useState<File>()
   return (
     <div className="stack">
       <Section title="資料庫備份">
@@ -340,53 +408,7 @@ function Data() {
           </button>
         </div>
       </Section>
-      <Section title="匯入與匯出設定">
-        <p>JSON 包含追蹤主題、來源、個人專案和系統設定。匯入前請先備份，並確認設定檔可信。</p>
-        <div>
-          <button
-            onClick={() =>
-              run('匯出設定', async () => {
-                download(
-                  'Pulsar-config-' + day(new Date().toISOString()) + '.json',
-                  JSON.stringify(await api('/config'), null, 2),
-                  'application/json',
-                )
-              })
-            }
-            disabled={!!busy}
-          >
-            <Download />
-            匯出設定
-          </button>
-        </div>
-        <div className="actions">
-          <input
-            aria-label="選取設定檔"
-            type="file"
-            accept=".json,application/json"
-            onChange={(e) => pick(e.target.files?.[0])}
-          />
-          <button
-            disabled={!file || !!busy}
-            onClick={() => {
-              if (
-                file &&
-                confirm('使用此檔案覆蓋目前設定？請確認通知收件者、X 付費帳號及雲端模型設定。')
-              ) {
-                run('匯入設定', async () => {
-                  if (file.size > 2 * 1024 * 1024) throw new Error('設定檔大小超過 2 MB。')
-                  const body = JSON.parse(await file.text())
-                  await api('/config', 'PUT', body)
-                  return '已匯入設定'
-                })
-              }
-            }}
-          >
-            <Upload />
-            匯入並套用
-          </button>
-        </div>
-      </Section>
+      <Cleanup />
     </div>
   )
 }
@@ -481,17 +503,34 @@ function ConfigForm({ initial, tab }: { initial: Settings; tab: string }) {
           <Section title="推薦與排序">
             <div className="grid">
               {num('min_score', '最低入選分數', 0, 140)}
+              {num('news_limit', '新聞則數', 0, 10, 1)}
               {num('topic_limit', '每個主題的名額上限', 1, 10, 1)}
+              {num('repo_min_stars', '開源專案最低星數（0 表示不限）', 0, 10000000, 1)}
+              {num('fork_min_stars', '衍生專案保留門檻（星數）', 0, 10000000, 1)}
               {num('weight_relevance', '主題相關性權重')}
               {num('weight_priority', '個人優先度權重')}
               {num('weight_code', '可實作性權重')}
               {num('weight_evidence', '可查證性權重')}
             </div>
             <Switch
-              label="累積四週回饋後微調推薦排序"
+              label="依收藏與不感興趣微調推薦排序（累積越多越明顯）"
               checked={cfg.learn}
               onChange={(learn) => edit({ learn })}
             />
+          </Section>
+          <Section title="定期清理">
+            <Switch
+              label="每天自動清理舊情報"
+              checked={cfg.cleanup_enabled}
+              onChange={(cleanup_enabled) => edit({ cleanup_enabled })}
+            />
+            <div className="grid">
+              {num('cleanup_days', '保留最近幾天的全部情報', 7, 3650, 1)}
+              {num('cleanup_keep', '更早的情報每週保留幾則', 0, 100000, 1)}
+            </div>
+            <small>
+              超過天數後，每週只留下符合追蹤主題、分數最高的情報。收藏、待讀、寫過筆記或評價的，以及上過週報的，一定保留。第一次清理前會自動備份資料庫。
+            </small>
           </Section>
         </>
       )}
@@ -510,6 +549,16 @@ function ConfigForm({ initial, tab }: { initial: Settings; tab: string }) {
               set={(discord_channel) => edit({ discord_channel })}
               required={cfg.discord_enabled}
             />
+            <Switch
+              label="讀取頻道：按表符收藏、傳關鍵字列入補搜清單"
+              checked={cfg.discord_inbox}
+              onChange={(discord_inbox) => edit({ discord_inbox })}
+            />
+            <small>
+              電腦關機時的表符和訊息會留在 Discord，下次啟動後補上。Bot
+              需要「讀取訊息歷史」權限，並在 Developer Portal 開啟 Message Content Intent。
+            </small>
+            {cfg.discord_inbox && <Inbox />}
             <div>{test('發送測試訊息')}</div>
           </Section>
           <Switch

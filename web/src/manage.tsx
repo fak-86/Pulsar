@@ -358,6 +358,11 @@ function SourceForm({ source, close }: { source: Source; close: () => void }) {
         value={url}
         set={(url) => set({ ...value, url })}
         disabled={!['rss', 'releases', 'x'].includes(kind)}
+        hint={
+          kind === 'rss'
+            ? '可以填 RSS 或 Atom，也可以填一般網站或部落格首頁，系統會自動找它的訂閱網址。'
+            : undefined
+        }
         placeholder={
           kind === 'x'
             ? 'https://x.com/username'

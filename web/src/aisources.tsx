@@ -294,11 +294,16 @@ function SourceCard({
   const edit = (change: Partial<AISource>) => update({ ...source, ...change })
   const listId = 'models-' + source.id
   const configured = !!source.model || !!hasKey || rank >= 0 || source.kind === 'custom'
-  function price(field: 'input_usd_per_million' | 'output_usd_per_million', text: string) {
+  function price(
+    field: 'input_usd_per_million' | 'output_usd_per_million',
+    text: string,
+    hint: string,
+  ) {
     return (
       <TextField
         type="number"
         label={text}
+        hint={hint}
         value={Number.isNaN(source[field]) ? '' : String(source[field])}
         min={0}
         max={1000000}
@@ -431,8 +436,16 @@ function SourceCard({
         </div>
         {!local && (
           <div className="grid">
-            {price('input_usd_per_million', '每百萬輸入 tokens（美元）')}
-            {price('output_usd_per_million', '每百萬輸出 tokens（美元）')}
+            {price(
+              'input_usd_per_million',
+              '輸入單價（美元／百萬 tokens）',
+              '送給模型的提示與資料，按供應商的 input 價格填寫',
+            )}
+            {price(
+              'output_usd_per_million',
+              '輸出單價（美元／百萬 tokens）',
+              '模型產生的回答，按供應商的 output 價格填寫',
+            )}
           </div>
         )}
         {!local && (

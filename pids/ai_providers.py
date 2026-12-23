@@ -11,7 +11,9 @@ class Unavailable(ValueError):
     """A display-safe reason to continue without an AI summary."""
 
 
-MAX_OUTPUT = 1536
+# Reasoning models spend output tokens on thinking first; NVIDIA suggests at least 4,096.
+MAX_OUTPUT = 4096
+_TRUNCATED = "模型輸出達長度上限仍未完成回答。推理模型可能把額度用在思考，請改用非推理模型。"
 _BASES = {
     "openai": "https://api.openai.com/v1",
     "anthropic": "https://api.anthropic.com/v1",
@@ -213,12 +215,27 @@ class Provider:
             )
         else:
             data["max_tokens"] = MAX_OUTPUT
+        if self.name == "nvidia":
+            # Nemotron and other NIM reasoning models think unless told not to; the schema
+            # keeps the answer to the requested JSON fields. Both are dropped on a 400.
+            data.update(
+                chat_template_kwargs={"enable_thinking": False},
+                response_format={
+                    "type": "json_schema",
+                    "json_schema": {"name": "result", "schema": schema},
+                },
+            )
         return data
 
     def request(self, payload: dict) -> dict:
         timeout = httpx.Timeout(120 if self.local else 60, connect=8)
         with httpx.Client(timeout=timeout, trust_env=False, follow_redirects=False) as client:
             response = client.post(self.url, headers=self._headers(), json=payload)
+            optional = {"chat_template_kwargs", "response_format"} & payload.keys()
+            if self.name == "nvidia" and response.status_code == 400 and optional:
+                # Not every hosted NIM model accepts template switches or JSON schemas.
+                plain = {k: v for k, v in payload.items() if k not in optional}
+                response = client.post(self.url, headers=self._headers(), json=plain)
             response.raise_for_status()
             return response.json()
 
@@ -237,10 +254,26 @@ class Provider:
 
     def content(self, data: dict) -> str:
         if self.name == "ollama":
-            return data["message"]["content"]
-        if self.name == "anthropic":
-            return "".join(c["text"] for c in data["content"] if c["type"] == "text")
-        return data["choices"][0]["message"]["content"]
+            text, stop = data["message"].get("content"), data.get("done_reason")
+            thought = data["message"].get("thinking")
+        elif self.name == "anthropic":
+            text = "".join(c["text"] for c in data["content"] if c["type"] == "text")
+            stop, thought = data.get("stop_reason"), None
+        else:
+            choice = data["choices"][0]
+            message = choice["message"]
+            text, stop = message.get("content"), choice.get("finish_reason")
+            thought = message.get("reasoning_content") or message.get("reasoning")
+        if isinstance(text, list):  # Some OpenAI-compatible servers return content parts.
+            text = "".join(p.get("text", "") for p in text if isinstance(p, dict))
+        text = text if isinstance(text, str) else ""
+        if not text.strip() or stop in {"length", "max_tokens"} and "}" not in text:
+            if stop in {"length", "max_tokens"}:
+                raise Unavailable(_TRUNCATED)
+            if thought:
+                raise Unavailable("模型只回傳推理過程，沒有回答內容，請改用非推理模型。")
+            raise Unavailable("模型回傳空白內容。")
+        return text
 
 
 def chain(settings: dict, only: str | None = None) -> list[Provider | tuple[str, Unavailable]]:

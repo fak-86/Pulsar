@@ -8,7 +8,7 @@ from contextlib import closing
 import httpx
 import pytest
 
-from pids import ai, ai_fulltext, credentials
+from pids import ai, ai_article, ai_fulltext, credentials
 from pids.schema import Settings
 
 
@@ -72,7 +72,15 @@ PROJECTS = [
     {"name": "private-name", "description": "private-description"},
     {"name": "public-name", "description": "public-description", "share_cloud": True},
 ]
-VALID = json.dumps({key: "以 YOLOv8 偵測球員。" for key in ai.Brief.model_fields})
+LINE = "以 YOLOv8 偵測球員。"
+VALID = json.dumps(
+    {
+        "headline": "排球追蹤更穩",
+        "summary": LINE,
+        "change": "先找出球員，再以 ByteTrack 維持追蹤 ID。",
+        "meaning": LINE,
+    }
+)
 
 
 def chat(text=VALID):
@@ -98,13 +106,13 @@ def test_no_outbound_traffic(provider, db, server):
     ("field", "prose"),
     [
         ("summary", "The tool improves player tracking."),
-        ("problem", "Industrial AI"),
-        ("method", "偵測球員。We track each player."),
-        ("claim", "研究發現 This method is more accurate."),
-        ("evidence", "資料顯示 the model successfully identifies every single player."),
-        ("capability", "It works.其他未確認。"),
-        ("limits", "テストは未確認です。"),
-        ("application", "N/A"),
+        ("change", "Industrial AI"),
+        ("change", ["以 ByteTrack 追蹤。", "偵測球員。We track each player."]),
+        ("change", "研究發現 This method is more accurate."),
+        ("change", "資料顯示 the model successfully identifies every single player."),
+        ("meaning", "It works.其他未確認。"),
+        ("meaning", "テストは未確認です。"),
+        ("meaning", "N/A"),
     ],
 )
 def test_non_chinese_prose_falls_back_without_rebilling_or_cache(field, prose, db, server):
@@ -113,7 +121,7 @@ def test_non_chinese_prose_falls_back_without_rebilling_or_cache(field, prose, d
     result = ai.summarize(PAPER, SETTINGS, [], db)
     assert "繁體中文" in result["error"]
     assert not result["details"]
-    assert prose not in result["summary"] and PAPER["excerpt"] not in result["summary"]
+    assert str(prose) not in result["summary"] and PAPER["excerpt"] not in result["summary"]
     assert re.search("[一-鿿]", result["summary"])
     assert len(requests) == 1 and ai.usage(db)["calls"] == 1
     assert db.execute("SELECT count(*) FROM ai_cache").fetchone()[0] == 0
@@ -127,8 +135,8 @@ def test_traditional_chinese_conversion_preserves_technical_terms(db, server):
                 {
                     **json.loads(VALID),
                     "summary": "该模型支持 OpenAI Chat Completions API，减少延迟。",
-                    "method": "使用 Model Context Protocol 连接工具。",
-                    "limits": "需要 NVIDIA RTX 4080 SUPER，其他条件尚未确认。",
+                    "change": "- 使用 Model Context Protocol 连接工具。",
+                    "meaning": ["1. 需要 NVIDIA RTX 4080 SUPER，其他条件尚未确认。"],
                 }
             )
         )
@@ -136,9 +144,10 @@ def test_traditional_chinese_conversion_preserves_technical_terms(db, server):
     result = ai.summarize(PAPER, SETTINGS, [], db)
     assert result["summary"].startswith("該模型")
     assert "OpenAI Chat Completions API" in result["summary"]
-    assert "Model Context Protocol" in result["details"]["核心方法"]
-    assert "NVIDIA RTX 4080 SUPER" in result["details"]["限制"]
-    assert "尚未確認" in result["details"]["限制"]
+    assert result["details"]["這次有什麼不同"] == "使用 Model Context Protocol 連線工具。"
+    assert "NVIDIA RTX 4080 SUPER" in result["details"]["對你的意義"]
+    assert result["details"]["對你的意義"].startswith("需要")
+    assert "尚未確認" in result["details"]["對你的意義"]
     assert ai.summarize(PAPER, SETTINGS, [], db) == result
     assert len(requests) == 1
 
@@ -170,7 +179,8 @@ def test_cloud_protocol_privacy_pricing_and_cache(provider, host, db, server):
     settings = cfg(ai_provider=provider)
     brief = ai.summarize(PAPER, settings, PROJECTS, db)
     assert brief["summary"] == "以 YOLOv8 偵測球員。"
-    assert len(brief["details"]) == 7
+    assert list(brief["details"]) == ["這次有什麼不同", "對你的意義"]
+    assert brief["details"]["對你的意義"] == LINE
     assert "僅根據摘要" in brief["basis"]
     first = requests[0]
     assert first.url.host == host
@@ -477,3 +487,186 @@ def test_added_source_keys_are_accepted_by_name(monkeypatch, tmp_path):
         credentials.update({"AI_KEY_": "x"})
     with pytest.raises(ValueError):
         credentials.update({"PATH": "x"})
+
+
+NEMOTRON = cfg(ai_provider="nvidia", ai_model="nvidia/nemotron-3.5-super-vl-120b-a12b")
+
+
+def reply(content, finish="stop", **message):
+    return httpx.Response(
+        200,
+        json={
+            "choices": [{"message": {"content": content, **message}, "finish_reason": finish}],
+            "usage": {"prompt_tokens": 300, "completion_tokens": 100},
+        },
+    )
+
+
+def test_nvidia_turns_off_thinking_and_asks_for_the_schema(db, server):
+    requests, replies = server
+    replies.append(reply(VALID))
+    result = ai.summarize(PAPER, NEMOTRON, [], db)
+    assert "error" not in result and result["details"]["對你的意義"] == LINE
+    body = json.loads(requests[0].content)
+    assert body["chat_template_kwargs"] == {"enable_thinking": False}
+    assert body["response_format"]["type"] == "json_schema"
+    assert "change" in body["response_format"]["json_schema"]["schema"]["properties"]
+    assert body["max_tokens"] >= 4096
+
+
+def test_nvidia_model_without_those_options_is_retried_plain(db, server):
+    requests, replies = server
+    replies.extend([httpx.Response(400, json={"detail": "unsupported"}), reply(VALID)])
+    assert "error" not in ai.summarize(PAPER, NEMOTRON, [], db)
+    retry = json.loads(requests[1].content)
+    assert "chat_template_kwargs" not in retry and "response_format" not in retry
+    assert ai.usage(db)["calls"] == 1
+
+
+@pytest.mark.parametrize(
+    ("response", "message"),
+    [
+        (reply(None, "length", reasoning="Let me think..."), "長度上限"),
+        (reply("", "stop", reasoning_content="Thinking only"), "只回傳推理過程"),
+        (reply("<think>still thinking", "length"), "長度上限"),
+        (reply(None), "空白內容"),
+    ],
+)
+def test_reasoning_replies_without_an_answer_say_why(response, message, db, server):
+    replies = server[1]
+    replies.append(response)
+    result = ai.summarize(PAPER, NEMOTRON, [], db)
+    assert message in result["error"] and "格式不符" not in result["error"]
+
+
+def test_answer_after_thinking_preamble_or_fence_is_accepted(db, server):
+    replies = server[1]
+    loose = json.dumps(
+        {
+            "headline": "排球追蹤更穩",
+            "summary": LINE,
+            "background": "Tracking is hard in crowded scenes and we fix it.",
+            "change": "以 YOLOv8 偵測球員。\n以 ByteTrack 維持追蹤 ID。",
+            "access": None,
+            "meaning": [LINE],
+            "caution": "",
+            "notes": "extra field",
+        },
+        ensure_ascii=False,
+    )
+    text = f"<think>先讀摘要。</think>\n以下是結果：\n```json\n{loose}\n```"
+    replies.append(reply(text))
+    result = ai.summarize(PAPER, cfg(ai_provider="custom", ai_model="qwen3"), [], db)
+    assert "error" not in result
+    # An optional paragraph copied from the source is left out. The rest still counts.
+    assert result["details"] == {
+        "這次有什麼不同": LINE + "以 ByteTrack 維持追蹤 ID。",
+        "對你的意義": LINE,
+    }
+
+
+def test_only_opened_items_without_a_brief_are_written():
+    enabled = SETTINGS
+    basic = {"details": {"做了什麼": [LINE]}, "meta": {}}
+    assert ai.writable(basic, enabled)
+    assert not ai.writable({"details": {ai.CHANGE: LINE}}, enabled)
+    assert not ai.writable({"details": {}, "meta": {"network": "x"}}, enabled)
+    assert not ai.writable(basic, cfg(ai_provider="disabled"))
+
+
+NEWS = [
+    {
+        "source": "OpenAI",
+        "title": f"Announcement {n}",
+        "excerpt": "Text",
+        "topics": ["private-topic"],
+    }
+    for n in range(3)
+]
+
+
+def test_editor_picks_announcements_from_public_titles_only(db, server):
+    requests, replies = server
+    # An explanation in English is dropped, but the choice itself stands.
+    replies.append(
+        chat('{"picks": [{"id": 2, "why": "不用寫程式也能做動畫。"}, {"id": 0, "why": "Great."}]}')
+    )
+    picks = [[2, "不用寫程式也能做動畫。"], [0, ""]]
+    assert ai.choose(NEWS, 2, SETTINGS, db) == picks
+    assert "Announcement 1" in requests[0].content.decode()
+    assert "private-topic" not in requests[0].content.decode()
+    # Cached, and a broken answer leaves the choice to the title rules.
+    assert ai.choose(NEWS, 2, SETTINGS, db) == picks and len(requests) == 1
+    replies.append(chat("no json"))
+    assert ai.choose(NEWS, 1, SETTINGS, db) is None
+    assert ai.choose(NEWS, 1, cfg(ai_provider="disabled"), db) is None
+
+
+def test_terms_are_explained_and_a_bad_one_is_dropped(db, server):
+    replies = server[1]
+    terms = [
+        {"term": "ByteTrack", "meaning": "幫畫面中每個人編號並持續跟著的方法。"},
+        {"term": "YOLO", "meaning": "A detector."},
+        "POMDP",
+    ]
+    replies.append(chat(json.dumps({**json.loads(VALID), "terms": terms})))
+    result = ai.summarize(PAPER, SETTINGS, [], db)
+    assert "error" not in result
+    assert result["terms"] == [terms[0]]
+    replies.append(chat(json.dumps({"events": [LINE], "terms": terms})))
+    week = ai.overview("電腦視覺", NEWS, {"news": 9}, SETTINGS, db)
+    assert week == {"events": [LINE], "terms": [terms[0]]}
+    assert ai.overview("電腦視覺", NEWS, {"news": 9}, SETTINGS, db) == week and not replies
+
+
+def test_announcements_and_readmes_add_their_text(db, server, monkeypatch):
+    requests, replies = server
+    pages = {
+        "https://example.org/post": b"<nav>Menu</nav><article><h2>Launch</h2><p>"
+        + b"Detail. " * 60
+        + b"</p><footer>Legal</footer></article>",
+        "https://raw.githubusercontent.com/a/b/HEAD/README.md": b"# Tool\n![x](y.png)\n"
+        + b"[Docs](https://e.org) help. " * 20,
+    }
+    monkeypatch.setattr(ai_article, "fetch", lambda url, **kw: pages[url])
+    news = {"kind": "news", "url": "https://example.org/post", "title": "Launch", "meta": {}}
+    repo = {"kind": "repo", "url": "https://github.com/a/b", "title": "a/b", "meta": {}}
+    settings = cfg(fulltext=True)
+    replies.extend([chat(), chat()])
+    first, second = (ai.summarize(item, settings, [], db) for item in (news, repo))
+    assert "公告全文" in first["basis"] and "README" in second["basis"]
+    assert "Detail." in requests[0].content.decode() and "Legal" not in requests[0].content.decode()
+    assert (
+        "Docs help." in requests[1].content.decode() and "y.png" not in requests[1].content.decode()
+    )
+    # Posts on X are never fetched or read out.
+    assert ai_article.text({**news, "meta": {"network": "x"}}) == ("", "")
+    pages["https://tool.example/"] = (
+        b"<body><p>" + b"Plan a trip by drawing. " * 20 + b"</p></body>"
+    )
+    shared = {"kind": "discovery", "url": "https://tool.example/"}
+    assert ai_article.text(shared)[1] == "原始網頁"
+    assert ai_article.text({**shared, "kind": "news"}) == ("", "")
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [b"<" * 2_000_000, b"<!--" * 500_000, b"![" * 1_000_000, b" " * 2_000_000, b"[a](" * 500_000],
+)
+def test_hostile_readmes_finish_quickly(monkeypatch, raw):
+    monkeypatch.setattr(ai_article, "fetch", lambda url, **kw: raw)
+    monkeypatch.setattr(ai_article, "SECONDS", 10)
+    ai_article._readme("a", "b")  # Raises TimeoutExpired when cleaning is not linear.
+
+
+def test_unclosed_paragraphs_are_read_once_and_quickly(monkeypatch):
+    raw = b"<article>" + b"<p>word" * 100_000
+    monkeypatch.setattr(ai_article, "fetch", lambda url, **kw: raw)
+    lines = ai_article._page("https://example.org/").splitlines()
+    assert set(lines) == {"word"} and len(lines) < 10_000
+
+
+def test_a_page_that_takes_too_long_is_skipped(monkeypatch):
+    monkeypatch.setattr(ai_article, "fetch", lambda url, **kw: b"<article><p>text</article>")
+    monkeypatch.setattr(ai_article, "SECONDS", 0.001)
+    assert ai_article.text({"kind": "news", "url": "https://example.org/"}) == ("", "")

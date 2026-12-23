@@ -6,6 +6,10 @@ export interface Feedback {
   rating: '' | 'useful' | 'irrelevant' | 'duplicate' | 'missed'
   note: string
 }
+export interface Term {
+  term: string
+  meaning: string
+}
 export interface Item {
   id: number
   kind: Kind
@@ -23,10 +27,15 @@ export interface Item {
   meta: Record<string, unknown>
   topics: string[]
   reason: string
+  why?: string
   score: number
   summary: string
   basis: string
-  details: Record<string, string>
+  details: Record<string, string | string[]>
+  section?: string
+  /** A model can explain this item, and has not done so yet. */
+  writable?: boolean
+  terms?: Term[]
   error?: string
   feedback: Feedback
 }
@@ -44,9 +53,24 @@ export interface DigestEntry {
   failures: string[]
   status: 'ok' | 'partial' | 'failed' | 'empty'
 }
+export interface DigestSection {
+  topic: string
+  events: string[]
+  terms?: Term[]
+  basis: string
+}
+export interface DigestAnswer {
+  term: string
+  status: 'pending' | 'found' | 'given_up'
+  found: number
+  runs: number
+  items: { title: string; url: string }[]
+}
 export interface Digest extends DigestEntry {
   items: Item[]
   markdown: string
+  sections?: DigestSection[]
+  answers?: DigestAnswer[]
 }
 export interface Status {
   x_accounts?: number
@@ -99,6 +123,7 @@ export interface Watch {
   last_run: string | null
   found: number
   error: string
+  dismissed?: boolean
 }
 export interface Miss {
   id: number
@@ -129,6 +154,9 @@ export interface Settings {
   weekday: number
   min_score: number
   topic_limit: number
+  news_limit: number
+  repo_min_stars: number
+  fork_min_stars: number
   weight_relevance: number
   weight_priority: number
   weight_code: number
@@ -141,7 +169,11 @@ export interface Settings {
   fulltext: boolean
   discord_channel: string
   discord_enabled: boolean
+  discord_inbox: boolean
   notify_errors: boolean
+  cleanup_enabled: boolean
+  cleanup_days: number
+  cleanup_keep: number
 }
 export interface Usage {
   month: string

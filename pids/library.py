@@ -2,12 +2,13 @@
 
 import json
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from . import db as store
+from . import dedupe
 from .chinese import CJK, basic
-from .ranking import match, score
-from .schema import Feedback, iso, now, public_link
+from .ranking import match, score, signs, title_words
+from .schema import YEAR, Feedback, iso, now, public_link
 
 
 def valid(url):
@@ -36,13 +37,43 @@ def reindex(db, event_id):
     db.execute("INSERT OR REPLACE INTO search(rowid,content) VALUES(?,?)", (event_id, text))
 
 
+def _copies(db, candidates):
+    """Keys of new repository candidates that only copy a project already collected."""
+    repos = {}
+    for row in db.execute(
+        """SELECT i.key,e.body FROM events e JOIN items i ON i.id=e.item_id
+        WHERE e.kind='repo' AND e.event_type='created'"""
+    ):
+        body = json.loads(row["body"])
+        meta = body.get("meta") or {}
+        found = dedupe.parse(
+            row["key"], body["url"], body["excerpt"], meta.get("stars"), body.get("published")
+        )
+        if found:
+            repos[row["key"]] = found
+    fresh = set()
+    for c in candidates:
+        if c.kind == "repo" and c.event_type == "created":
+            published = iso(c.published) if c.published else ""
+            found = dedupe.parse(c.key, c.url, c.excerpt, c.meta.get("stars"), published)
+            if found:
+                repos[c.key] = found
+                fresh.add(c.key)
+    if not fresh:
+        return set()
+    limit = store.settings(db).fork_min_stars
+    return dedupe.redundant(list(repos.values()), limit) & fresh
+
+
 def ingest(db, source, candidates):
+    candidates = list(candidates)
+    copies = _copies(db, candidates)
     added = 0
     collected = iso()
     topics = store.configs(db, "topics")
     by_name = {t.name: t.id for t in topics}
     for c in candidates:
-        if not valid(c.url) or not c.title.strip():
+        if c.key in copies or not valid(c.url) or not c.title.strip():
             continue
         body = c.model_dump(mode="json")
         body["links"] = list(dict.fromkeys(link for link in c.links if valid(link)))[:50]
@@ -101,35 +132,89 @@ def feedback(db, item_id, patch):
         old = Feedback(**json.loads(row[0]))
         updated = Feedback(**(old.model_dump() | patch))
         db.execute("UPDATE items SET feedback=? WHERE id=?", (updated.model_dump_json(), item_id))
-        if old.rating != updated.rating:
+        # Saving an item is the main sign of interest, so it is recorded like a rating.
+        changes = [updated.rating] if old.rating != updated.rating else []
+        if old.saved != updated.saved:
+            changes.append("saved" if updated.saved else "unsaved")
+        if changes:
             stamp = iso()
             db.execute("UPDATE items SET rated_at=? WHERE id=?", (stamp, item_id))
-            db.execute(
+            db.executemany(
                 "INSERT INTO ratings(item_id,created,rating) VALUES(?,?,?)",
-                (item_id, stamp, updated.rating),
+                [(item_id, stamp, change) for change in changes],
             )
     return updated
 
 
+def interest(feedback):
+    """+1 for a saved item, -1 for one marked not interesting, 0 when nothing was said."""
+    if feedback.rating in ("irrelevant", "duplicate"):
+        return -1
+    return int(feedback.saved or feedback.rating in ("useful", "missed"))
+
+
 def learning(db, topics):
-    """Bounded adjustment; wait for four weeks of observations to avoid a cold-start bias."""
-    first = db.execute("SELECT min(created) FROM ratings").fetchone()[0]
-    if not first or datetime.fromisoformat(first) > now() - timedelta(weeks=4):
-        return {}
+    """Taste from the last twelve weeks: topics, kinds and recurring title words.
+
+    Every value is votes / (4 + observations), so a few clicks only nudge the ranking and
+    the effect grows as evidence builds up. All of it is computed and kept locally.
+    """
     votes = Counter()
     totals = Counter()
     for row in db.execute(
-        """SELECT json_extract(i.feedback,'$.rating'),e.body FROM items i JOIN events e
+        """SELECT i.feedback,e.body FROM items i JOIN events e
         ON e.id=(SELECT id FROM events WHERE item_id=i.id ORDER BY published DESC LIMIT 1)
         WHERE rated_at>=?""",
         (iso(now() - timedelta(weeks=12)),),
     ):
-        if not row[0]:
+        vote = interest(Feedback.model_validate_json(row[0]))
+        if not vote:
             continue
-        for name, *_ in match(json.loads(row[1]), topics)[0]:
-            votes[name] += 1 if row[0] in ("useful", "missed") else -1
-            totals[name] += 1
-    return {k: round(v / (4 + totals[k]), 2) for k, v in votes.items()}
+        body = json.loads(row[1])
+        keys = [name for name, *_ in match(body, topics)[0]]
+        keys += [("kind", body["kind"]), *(("word", w) for w in title_words(body["title"]))]
+        for key in keys:
+            votes[key] += vote
+            totals[key] += 1
+    return {
+        key: round(v / (4 + totals[key]), 2)
+        for key, v in votes.items()
+        # One title is no pattern. A word counts once two items agree on it.
+        if v and (not isinstance(key, tuple) or key[0] != "word" or abs(v) >= 2)
+    }
+
+
+def liked(db, topics):
+    """Everything saved or rated worth reading as (item, phrases, words), most recent first."""
+    result = []
+    for row in db.execute(
+        """SELECT i.id,i.feedback,e.body FROM items i JOIN events e
+        ON e.id=(SELECT id FROM events WHERE item_id=i.id ORDER BY published DESC,id DESC LIMIT 1)
+        WHERE i.rated_at IS NOT NULL ORDER BY i.rated_at DESC"""
+    ):
+        opinion = Feedback.model_validate_json(row["feedback"])
+        if interest(opinion) > 0:
+            body = json.loads(row["body"])
+            entry = {"id": row["id"], "title": body["title"], "feedback": opinion.model_dump()}
+            result.append((entry, *signs(body, topics)))
+    return result
+
+
+def recommended(db, items):
+    """Give items that appeared in a digest the reason written for that digest."""
+    wanted = {item["event_id"]: item for item in items}
+    marks = ",".join("?" * len(wanted))
+    issues = db.execute(
+        f"""SELECT snapshot FROM digests WHERE id IN
+        (SELECT digest_id FROM included WHERE event_id IN ({marks})) ORDER BY end,version""",
+        list(wanted),
+    )
+    for (snapshot,) in issues:
+        for chosen in json.loads(snapshot):
+            item = wanted.get(chosen["event_id"])
+            if item and "why" in chosen:
+                item.update(why=chosen["why"], reason=chosen["reason"])
+    return items
 
 
 def unpack(row, topics, cfg, adjust):
@@ -147,6 +232,13 @@ def unpack(row, topics, cfg, adjust):
     else:
         info.update(basic(info))
     return info
+
+
+def annotate(db, event_id, analysis):
+    """Keep a reading aid with its event, where search can find it too."""
+    with store.transaction(db):
+        db.execute("UPDATE events SET analysis=? WHERE id=?", (store.dumps(analysis), event_id))
+        reindex(db, event_id)
 
 
 def clean(item):
@@ -217,7 +309,7 @@ def query(
     )
     found = [clean(unpack(r, topics, cfg, adjust)) for r in db.execute(sql, [*args, size, offset])]
     return {
-        "items": found,
+        "items": recommended(db, found),
         "total": total,
         "page": page,
         "size": size,
@@ -228,12 +320,18 @@ def query(
 def pool(db, cfg, start, end, topic, official):
     topics = store.configs(db, "topics")
     adjust = learning(db, topics)
-    sql = BASE + " WHERE e.published<? AND e.published>=?"
-    args = [iso(end), iso(start)]
+    # A project is news when it is new to the reader, not only in the week it was created.
+    unseen = """(e.kind='repo' AND e.event_type='created' AND e.collected>=? AND e.collected<?
+        AND e.published>=? AND json_extract(e.body,'$.meta.stars')>=?
+        AND NOT EXISTS(SELECT 1 FROM included x JOIN digests d ON d.id=x.digest_id
+        WHERE x.event_id=e.id AND d.end<?))"""
+    late = [iso(start), iso(end), iso(start - YEAR), cfg.repo_min_stars, iso(end)]
+    sql = BASE + f" WHERE e.published<? AND (e.published>=? OR {unseen})"
+    args = [iso(end), iso(start), *late]
     if official:
         sql = (
             BASE
-            + """ WHERE e.published<? AND (e.published>=? OR
+            + f""" WHERE e.published<? AND (e.published>=? OR {unseen} OR
                 (e.collected>=? AND e.published>=? AND e.collected<?))
                 AND NOT EXISTS(SELECT 1 FROM included x JOIN digests d ON d.id=x.digest_id
                 WHERE x.event_id=e.id AND d.end<?)"""
@@ -244,5 +342,7 @@ def pool(db, cfg, start, end, topic, official):
         if topic and topic not in obj["topics"]:
             continue
         if row["published"] < iso(start):
-            obj["reason"] = "前期補收 · " + obj["reason"]
+            project = row["kind"] == "repo" and row["event_type"] == "created"
+            note = "較早建立的專案，第一次介紹給你。" if project else "較早發布，這週補上。"
+            obj["reason"] = note + obj["reason"]
         yield obj

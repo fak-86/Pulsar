@@ -4,8 +4,8 @@ import logging
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 
+from . import cleanup, library, reports, sources, watch
 from . import db as store
-from . import library, reports, sources, watch
 from .schema import DAY, WEEK, iso, now
 
 log = logging.getLogger(__name__)
@@ -46,7 +46,8 @@ def sync(db, source_id=None, *, due=False, stamp=None, lookback=None):
     failures = []
     added = 0
     with ThreadPoolExecutor(max_workers=5) as pool:
-        futures = [(s, pool.submit(sources.collect, s, topics, since)) for s, since in tasks]
+        floor = cfg.repo_min_stars
+        futures = [(s, pool.submit(sources.collect, s, topics, at, floor)) for s, at in tasks]
         for src, future in futures:
             try:
                 events = future.result()
@@ -126,4 +127,9 @@ def tick(db, stamp=None):
                 )
             except ValueError as exc:
                 log.warning("%s: %s", channel, exc)
+    if cfg.cleanup_enabled and cleanup.due(db, stamp):
+        try:
+            cleanup.run(db, stamp)
+        except Exception as exc:  # noqa: BLE001 - cleanup never blocks collection or delivery
+            log.warning("清理未完成 (%s)", type(exc).__name__)
     return stats | {"published": published}

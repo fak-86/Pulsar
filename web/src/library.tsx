@@ -14,10 +14,10 @@ import {
   Search,
   SearchCheck,
   Send,
-  Star,
+  ThumbsDown,
 } from 'lucide-react'
-import { api, shortDay, stamp, useData } from './api'
-import type { Feedback, Item, Kind, Miss, Results, Watch } from './domain'
+import { api, errorMessage, shortDay, stamp, useData } from './api'
+import type { Feedback, Item, Kind, Miss, Results, Term, Watch } from './domain'
 
 const MAX_RUNS = 3
 import {
@@ -53,12 +53,19 @@ export function ItemActions({ item, full = false }: { item: Item; full?: boolean
       {(
         [
           ['saved', Bookmark, '收藏'],
-          ['later', Clock3, '稍後試用'],
+          ['later', Clock3, '待讀'],
           ['read', Check, '已讀'],
         ] as const
       ).map(([key, Icon, label]) => {
         const selected = item.feedback[key]
-        const title = selected ? '取消' + label : '標記為' + label
+        const title =
+          key === 'later'
+            ? selected
+              ? '移出待讀清單'
+              : '加入待讀清單'
+            : selected
+              ? '取消' + label
+              : '標記為' + label
         return (
           <button
             key={key}
@@ -130,9 +137,69 @@ const detailNames: Record<string, string> = {
 const ratings: Record<Feedback['rating'], string> = {
   '': '尚未評價',
   useful: '值得讀',
-  irrelevant: '不相關',
+  irrelevant: '不感興趣',
   duplicate: '重複',
   missed: '漏報',
+}
+
+/** Only a fixed sentence built from source fields, which says nothing about the content. */
+const untold = (item: Item) =>
+  item.basis.startsWith('依來源欄位整理') && item.meta.network !== 'x' && !!item.excerpt
+
+/** Translated excerpts for the listed items, fetched one at a time so the first appear early. */
+function useExcerpts(items: Item[]) {
+  const [found, set] = useState<Record<number, Item>>({})
+  const wanted = items
+    .filter(untold)
+    .map((item) => item.id)
+    .join()
+  useEffect(() => {
+    const controller = new AbortController()
+    const load = async () => {
+      for (const id of wanted.split(',').filter(Boolean)) {
+        const item = await api<Item>('/items/' + id, 'GET', undefined, controller.signal)
+        if (controller.signal.aborted) return
+        set((all) => ({ ...all, [item.id]: item }))
+      }
+    }
+    // The original excerpt stays on screen when a translation is unavailable.
+    load().catch(() => {})
+    return () => controller.abort()
+  }, [wanted])
+  return (item: Item) => {
+    const update = found[item.id]
+    return untold(item) && update?.event_id === item.event_id ? update : item
+  }
+}
+
+/** What a list says about an item: what a paper does, a translated excerpt, or the original. */
+function blurb(item: Item) {
+  if (untold(item)) return item.excerpt
+  const method = [item.details['做了什麼'] ?? []].flat()[0]
+  return method || narrative(item) || item.reason || '開啟詳情查看原始資料。'
+}
+
+/** Extra paragraphs of a brief. Items without one keep their bullet points. */
+function Story({ item }: { item: Item }) {
+  return Object.entries(item.details).map(
+    ([key, v]) =>
+      v &&
+      v !== item.summary &&
+      (!Array.isArray(v) || v.length > 0) && (
+        <div key={key}>
+          <h3>{detailNames[key] || key}</h3>
+          {Array.isArray(v) ? (
+            <ul>
+              {v.map((point, i) => (
+                <li key={i}>{point}</li>
+              ))}
+            </ul>
+          ) : (
+            <p>{v}</p>
+          )}
+        </div>
+      ),
+  )
 }
 
 function narrative(item: Item) {
@@ -141,8 +208,26 @@ function narrative(item: Item) {
   return item.summary
 }
 
+export function Glossary({ terms }: { terms?: Term[] }) {
+  if (!terms?.length) return null
+  return (
+    <details className="glossary">
+      <summary>名詞解釋（{terms.length}）</summary>
+      <dl>
+        {terms.map(({ term, meaning }) => (
+          <div key={term}>
+            <dt>{term}</dt>
+            <dd>{meaning}</dd>
+          </div>
+        ))}
+      </dl>
+    </details>
+  )
+}
+
 export function ItemList({ items, rich = false }: { items: Item[]; rich?: boolean }) {
   const { inspect } = useApp()
+  const latest = useExcerpts(rich ? [] : items)
   return (
     <div className="itemList">
       {items.map((item) => (
@@ -154,15 +239,21 @@ export function ItemList({ items, rich = false }: { items: Item[]; rich?: boolea
           <button className="itemTitle" onClick={() => inspect(item)}>
             {item.display_title || item.title}
           </button>
-          {narrative(item) ? (
-            <p className={rich ? '' : 'clamp'}>{narrative(item)}</p>
-          ) : (
-            !rich && <p className="clamp">{item.reason || '開啟詳情查看原始資料。'}</p>
-          )}
+          {!rich && <p className="clamp">{blurb(latest(item))}</p>}
           {rich && (
             <>
+              {narrative(item) && <p>{narrative(item)}</p>}
+              <div className="story">
+                <Story item={item} />
+              </div>
+              <Glossary terms={item.terms} />
               {item.basis && <small>{item.basis}</small>}
-              <p className="reason">{item.reason}</p>
+              {item.reason && (
+                <p className="reason">
+                  <b>為什麼推薦　</b>
+                  {item.reason}
+                </p>
+              )}
             </>
           )}
           <div className="tags">
@@ -219,9 +310,19 @@ export function Detail({
     snapshot ? null : '/items/' + original.id,
   )
   const translated = detail.data
+  const [brief, setBrief] = useState<Partial<Item>>()
+  const writing = !!translated?.writable && !brief
+  useEffect(() => {
+    if (!translated?.writable) return
+    const controller = new AbortController()
+    api<Item>(`/items/${original.id}/brief`, 'POST', undefined, controller.signal)
+      .then(setBrief)
+      .catch((e) => !controller.signal.aborted && setBrief({ error: errorMessage(e) }))
+    return () => controller.abort()
+  }, [original.id, translated?.writable])
   const item =
     translated && original.event_id != null && translated.event_id === original.event_id
-      ? { ...translated, feedback: original.feedback }
+      ? { ...translated, ...brief, feedback: original.feedback }
       : original
   const [note, set] = useState(item.feedback.note)
   const [saving, save] = useState(false)
@@ -279,18 +380,15 @@ export function Detail({
           </p>
           <small>{item.basis}</small>
         </div>
+        {writing && (
+          <div className="prompt" role="status">
+            AI 正在讀原文並寫完整解讀，通常要十幾秒。下面先列出原文摘錄。
+          </div>
+        )}
         {detail.error && <Loading {...detail} />}
         {item.error && <div className="prompt warn">{item.error}</div>}
-        {Object.entries(item.details).map(
-          ([key, v]) =>
-            v &&
-            v !== item.summary && (
-              <div key={key}>
-                <h3>{detailNames[key] || key}</h3>
-                <p>{v}</p>
-              </div>
-            ),
-        )}
+        <Story item={item} />
+        <Glossary terms={item.terms} />
         {fields.length > 0 && (
           <dl>
             {fields.map(([key, v]) => (
@@ -303,7 +401,7 @@ export function Detail({
         )}
         {item.reason && (
           <div className="reason">
-            <b>推薦依據 · {item.score} 分</b>
+            <b>{item.why === undefined ? '和你追蹤主題的關係' : '為什麼推薦'}</b>
             <p>{item.reason}</p>
           </div>
         )}
@@ -327,19 +425,16 @@ export function Detail({
           ))}
         </div>
         <div className="cards">
-          <Star />
-          閱讀回饋
-          <select
-            aria-label="閱讀回饋"
-            value={item.feedback.rating}
-            onChange={(e) => mark(item, { rating: e.target.value as Feedback['rating'] })}
+          <button
+            aria-pressed={item.feedback.rating === 'irrelevant'}
+            onClick={() =>
+              mark(item, { rating: item.feedback.rating === 'irrelevant' ? '' : 'irrelevant' })
+            }
           >
-            {Object.entries(ratings).map(([key, v]) => (
-              <option key={key} value={key}>
-                {v}
-              </option>
-            ))}
-          </select>
+            <ThumbsDown />
+            不感興趣
+          </button>
+          <small>收藏代表感興趣，會多推薦類似內容。按「不感興趣」則會減少，也不再放進週報。</small>
         </div>
         <TextField
           label="私人筆記"
@@ -429,49 +524,52 @@ function WatchLog({ close }: { close: () => void }) {
     <Modal title="補搜清單" close={close}>
       <p className="muted">
         查無結果時按「列入下一輪補搜」，同步時會用關鍵字搜尋 GitHub、arXiv 與 Hacker News，最多{' '}
-        {MAX_RUNS} 輪。RSS、官方新聞頁與 X 無法用關鍵字搜尋。
+        {MAX_RUNS} 輪。找到的關鍵字會移出清單，在下一期週報回報結果。RSS、官方新聞頁與 X
+        無法用關鍵字搜尋。
       </p>
       {log.data ? (
-        log.data.length ? (
-          log.data.map((w) => (
-            <div key={w.id} className="simple between">
-              <div>
-                <b>{w.term}</b> <small>{watchStatus[w.status]}</small>
-                <br />
-                <small className="muted">{watchNote(w)}</small>
-              </div>
-              <div className="actions">
-                {w.status === 'found' && (
-                  <a className="button" href={exploreLink(w.term)} onClick={close}>
-                    查看
-                  </a>
-                )}
-                {w.status === 'given_up' && (
+        log.data.some((w) => w.status !== 'found') ? (
+          log.data
+            .filter((w) => w.status !== 'found')
+            .map((w) => (
+              <div key={w.id} className="simple between">
+                <div>
+                  <b>{w.term}</b> <small>{watchStatus[w.status]}</small>
+                  <br />
+                  <small className="muted">{watchNote(w)}</small>
+                </div>
+                <div className="actions">
+                  {w.status === 'found' && (
+                    <a className="button" href={exploreLink(w.term)} onClick={close}>
+                      查看
+                    </a>
+                  )}
+                  {w.status === 'given_up' && (
+                    <button
+                      onClick={() =>
+                        run('重新補搜', async () => {
+                          await api('/watches/' + w.id + '/retry', 'POST')
+                          return '已重新列入補搜'
+                        })
+                      }
+                    >
+                      重試
+                    </button>
+                  )}
                   <button
+                    className="text"
                     onClick={() =>
-                      run('重新補搜', async () => {
-                        await api('/watches/' + w.id + '/retry', 'POST')
-                        return '已重新列入補搜'
+                      run('移除補搜', async () => {
+                        await api('/watches/' + w.id, 'DELETE')
+                        return '已移除'
                       })
                     }
                   >
-                    重試
+                    移除
                   </button>
-                )}
-                <button
-                  className="text"
-                  onClick={() =>
-                    run('移除補搜', async () => {
-                      await api('/watches/' + w.id, 'DELETE')
-                      return '已移除'
-                    })
-                  }
-                >
-                  移除
-                </button>
+                </div>
               </div>
-            </div>
-          ))
+            ))
         ) : (
           <p className="muted">目前沒有補搜項目。</p>
         )
@@ -523,7 +621,7 @@ function WatchAction({ term }: { term: string }) {
 export function FoundWatches() {
   const { run, revision } = useApp()
   const log = useData<Watch[]>('/watches', revision)
-  const found = log.data?.filter((w) => w.status === 'found') || []
+  const found = log.data?.filter((w) => w.status === 'found' && !w.dismissed) || []
   if (!found.length) return null
   return (
     <section className="panel">
@@ -536,8 +634,8 @@ export function FoundWatches() {
           <button
             className="text"
             onClick={() =>
-              run('移除補搜', async () => {
-                await api('/watches/' + w.id, 'DELETE')
+              run('隱藏提示', async () => {
+                await api('/watches/' + w.id + '/dismiss', 'POST')
               })
             }
           >
@@ -585,11 +683,11 @@ export function Library({ library = false, query }: { library?: boolean; query: 
   return (
     <>
       <Heading
-        title={library ? '收藏庫' : '情報探索'}
+        title={library ? '收藏與待讀' : '情報探索'}
         desc={
           library
-            ? '保留值得細讀的內容與想動手試的專案。'
-            : '搜尋所有已蒐集的資料，包含未入選週報的內容。'
+            ? '收藏是你感興趣、想留下來的內容。待讀清單是還沒看、之後要看的內容。兩者互不影響。'
+            : '搜尋所有已蒐集的資料，包含未入選週報的內容。舊情報會定期清理，收藏與待讀的一定保留。'
         }
       >
         {!library && (
@@ -613,7 +711,7 @@ export function Library({ library = false, query }: { library?: boolean; query: 
           </button>
           <button aria-pressed={mode === 'later'} onClick={() => update({ later: 'true' })}>
             <Clock3 />
-            稍後試用
+            待讀清單
           </button>
         </div>
       )}
@@ -706,7 +804,7 @@ export function Library({ library = false, query }: { library?: boolean; query: 
               : library
                 ? mode === 'saved'
                   ? '還沒有收藏'
-                  : '還沒有稍後試用的專案'
+                  : '待讀清單是空的'
                 : '還沒有情報'
           }
           action={

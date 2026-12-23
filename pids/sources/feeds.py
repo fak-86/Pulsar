@@ -23,6 +23,15 @@ FEEDS = {
     "Qwen": "https://qwen.ai/research/rss",
     "Mistral AI": "https://mistral.ai/news/rss",
 }
+# Sites whose pages do not announce their feed. Listed on nvidia.com/en-us/about-nvidia/rss.
+KNOWN = {
+    "developer.nvidia.com": "https://developer.nvidia.com/blog/feed",
+    "blogs.nvidia.com.tw": "https://blogs.nvidia.com.tw/feed/",
+    "blogs.nvidia.com": "https://feeds.feedburner.com/nvidiablog",
+    "nvidianews.nvidia.com": "https://nvidianews.nvidia.com/releases.xml",
+    "nvidia.com": "https://nvidianews.nvidia.com/releases.xml",
+}
+_GUESSES = ("feed", "rss.xml", "feed.xml", "atom.xml")
 _DATE = re.compile(r"\b[A-Z][a-z]{2,8} \d{1,2}, 20\d{2}\b")
 _REFERENCE = re.compile(
     r"https?://(?:www\.)?(?:github\.com/[\w.-]+/[\w.-]+|arxiv\.org/(?:abs|pdf)/[\w./-]+)",
@@ -62,6 +71,46 @@ def _published(entry) -> datetime | None:
         except ValueError:
             return None
     return None
+
+
+def _is_feed(raw: bytes) -> bool:
+    data = feedparser.parse(io.BytesIO(raw))
+    return bool(data.version and (data.entries or not data.bozo))
+
+
+def _announced(raw: bytes, base: str) -> list[str]:
+    """Feeds a page declares in its head, main feed before comment feeds."""
+    page = BeautifulSoup(raw.decode("utf-8", errors="replace"), "html.parser")
+    links = []
+    for node in page.find_all("link", href=True):
+        kind = str(node.get("type") or "").lower()
+        if "alternate" in (node.get("rel") or []) and kind in (
+            "application/rss+xml",
+            "application/atom+xml",
+        ):
+            links.append(urljoin(base, node["href"]))
+    return sorted(dict.fromkeys(links), key=lambda url: "comment" in url)
+
+
+def subscription(url: str) -> tuple[bytes, str]:
+    """The feed at this address, or the feed that belongs to an ordinary web page."""
+    parts = urlsplit(url)
+    known = KNOWN.get((parts.hostname or "").removeprefix("www."))
+    if known and not re.search(r"feed|rss|\.xml", parts.path):
+        return fetch(known), known
+    raw = fetch(url)
+    if _is_feed(raw):
+        return raw, url
+    guesses = [urljoin(url.rstrip("/") + "/", name) for name in _GUESSES]
+    for candidate in [*_announced(raw, url)[:3], *guesses]:
+        try:
+            check_url(candidate)
+            found = fetch(candidate, retry=False)
+        except (SourceError, ValueError):
+            continue
+        if _is_feed(found):
+            return found, candidate
+    raise SourceError("這是一般網頁，找不到它的 RSS 或 Atom，請改填網站提供的訂閱網址")
 
 
 def rss(raw: bytes, base: str, since: datetime) -> list[Candidate]:
@@ -174,9 +223,14 @@ def _enrich(article: Candidate, origin: str) -> None:
         links = references(" ".join(x["href"] for x in main.find_all("a", href=True)))
         article.links = list(dict.fromkeys(article.links + links))[:12]
         if not article.excerpt:
-            article.excerpt = compact(
-                " ".join(p.get_text(" ", strip=True) for p in main.find_all("p"))
-            )
+            # Unclosed paragraphs nest, so each one repeats the rest of the page. Stop early.
+            parts, size = [], 0
+            for node in main.find_all("p"):
+                parts.append(node.get_text(" ", strip=True))
+                size += len(parts[-1])
+                if size > 4000:
+                    break
+            article.excerpt = compact(" ".join(parts))
     if not article.excerpt:
         description = page.find("meta", attrs={"name": "description"})
         if description:
@@ -184,8 +238,10 @@ def _enrich(article: Candidate, origin: str) -> None:
 
 
 def official(source: Source, since: datetime) -> list[Candidate]:
-    reader = news if source.kind == "news" else rss
-    items = reader(fetch(source.url), source.url, since)
+    if source.kind == "news":
+        items = news(fetch(source.url), source.url, since)
+    else:
+        items = rss(*subscription(source.url), since)
     if source.url in SITES or source.url in FEEDS.values():
         recent = sorted(
             (item for item in items if item.published), key=lambda x: x.published, reverse=True

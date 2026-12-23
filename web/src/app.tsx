@@ -31,7 +31,7 @@ const pages = {
   home: ['情報總覽', LayoutDashboard],
   digests: ['每週週報', BookOpenText],
   explore: ['情報探索', Compass],
-  library: ['收藏庫', Bookmark],
+  library: ['收藏與待讀', Bookmark],
   topics: ['追蹤主題', Radio],
   sources: ['來源管理', Rss],
   settings: ['系統設定', Settings2],

@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, test, expect, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { App } from '../src/app'
 import { day, stamp } from '../src/api'
 import { terms } from '../src/manage'
-import type { Feedback, Item, Startup, Watch } from '../src/domain'
+import type { DigestAnswer, Feedback, Item, Startup, Watch } from '../src/domain'
 
 const feedback: Feedback = { saved: false, later: false, read: false, rating: '', note: '' }
 const sample: Item = {
@@ -47,11 +47,14 @@ function backend(
     populated?: boolean
     fail?: string
     newEvent?: boolean
+    item?: Partial<Item>
+    brief?: () => Response | Promise<Response>
     startup?: Partial<Startup>
     failStartupWrite?: boolean
     shutdownStatus?: number
     health?: () => Response
     watches?: Watch[]
+    answers?: DigestAnswer[]
   } = {},
 ) {
   let flags = { ...feedback }
@@ -70,6 +73,9 @@ function backend(
     weekday: 6,
     min_score: 8,
     topic_limit: 3,
+    news_limit: 5,
+    repo_min_stars: 20,
+    fork_min_stars: 1000,
     weight_relevance: 1,
     weight_priority: 1,
     weight_code: 1,
@@ -82,12 +88,16 @@ function backend(
     fulltext: true,
     discord_enabled: false,
     discord_channel: '',
+    discord_inbox: true,
     notify_errors: false,
+    cleanup_enabled: true,
+    cleanup_days: 14,
+    cleanup_keep: 100,
   }
   let watches: Watch[] = options.watches ?? []
   const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
     const path = new URL(url, 'http://localhost').pathname.slice('/api/v1'.length)
-    const results = options.populated ? [{ ...sample, feedback: flags }] : []
+    const results = options.populated ? [{ ...sample, ...options.item, feedback: flags }] : []
     if (path === options.fail) return Response.json({ detail: '測試服務暫停' }, { status: 503 })
     switch (path) {
       case '/status':
@@ -132,6 +142,10 @@ function backend(
         return Response.json(startup)
       case '/secrets':
         return Response.json({ OPENAI_API_KEY: true, GITHUB_TOKEN: true })
+      case '/inbox':
+        return Response.json({ checked: null, error: '請開啟 Message Content Intent' })
+      case '/cleanup':
+        return Response.json({ removable: 12, last: null, removed: 12 })
       case '/models':
         return Response.json(['gpt-example', 'gpt-other'])
       case '/usage':
@@ -152,6 +166,9 @@ function backend(
           return Response.json(watches.at(-1), { status: 201 })
         }
         return Response.json(watches)
+      case '/watches/1/dismiss':
+        watches = watches.map((w) => (w.id === 1 ? { ...w, dismissed: true } : w))
+        return new Response(null, { status: 204 })
       case '/watches/1':
         watches = watches.filter((w) => w.id !== 1)
         return new Response(null, { status: 204 })
@@ -165,8 +182,11 @@ function backend(
           event_id: options.newEvent ? 124 : 123,
           display_title: '排球球員追蹤',
           summary: '利用視覺線索追蹤球員。',
+          writable: !!options.brief,
           events: [],
         })
+      case '/items/15/brief':
+        return options.brief!()
       case '/items/15/feedback':
         flags = { ...flags, ...JSON.parse(String(init?.body)) }
         return Response.json(flags)
@@ -182,6 +202,7 @@ function backend(
           count: results.length,
           failures: ['測試來源'],
           markdown: 'test',
+          answers: options.answers ?? [],
         })
       default:
         throw Error('Unexpected request ' + path)
@@ -459,6 +480,47 @@ describe('主要操作流程', () => {
     await screen.findByText(/尚未取得繁體中文摘要/)
     expect(screen.queryByText('排球球員追蹤')).toBeNull()
   })
+  test('列表先放原文摘錄，再換成翻譯，不顯示空泛的固定句', async () => {
+    const summary = '論文涉及追蹤技術。實驗條件與成果仍須參閱原文。'
+    const basis = '依來源欄位整理，未生成中文摘要'
+    const fn = backend({ populated: true, item: { summary, basis } })
+    render(<App />)
+    await screen.findByText('利用視覺線索追蹤球員。')
+    expect(screen.queryByText(summary)).toBeNull()
+    expect(fn.mock.calls.some(([url]) => url.endsWith('/brief'))).toBe(false)
+  })
+  test('點開時才由 AI 寫完整解讀，失敗時保留摘錄', async () => {
+    let answer!: (response: Response) => void
+    const brief = vi.fn(() => new Promise<Response>((resolve) => (answer = resolve)))
+    backend({ populated: true, brief })
+    render(<App />)
+    const user = userEvent.setup()
+    const title = await screen.findByRole('button', { name: sample.title })
+    expect(brief).not.toHaveBeenCalled()
+    await user.click(title)
+    await screen.findByText(/AI 正在讀原文/)
+    answer(
+      Response.json({
+        ...sample,
+        event_id: 123,
+        summary: '研究團隊讓電腦跟得上排球員。',
+        details: { 這次有什麼不同: '擋住時也認得出是誰。' },
+      }),
+    )
+    await screen.findByText('擋住時也認得出是誰。')
+    expect(screen.getByRole('heading', { name: '這次有什麼不同' })).toBeTruthy()
+    expect(screen.queryByText(/AI 正在讀原文/)).toBeNull()
+    expect(brief).toHaveBeenCalledTimes(1)
+    cleanup()
+    backend({
+      populated: true,
+      brief: () => Response.json({ detail: '測試額度不足' }, { status: 503 }),
+    })
+    render(<App />)
+    await user.click(await screen.findByRole('button', { name: sample.title }))
+    await screen.findByText('測試額度不足')
+    expect(screen.getByText('利用視覺線索追蹤球員。')).toBeTruthy()
+  })
   test('週報不呼叫即時翻譯，不改動快照', async () => {
     const fn = backend({ populated: true })
     render(<App />)
@@ -468,6 +530,17 @@ describe('主要操作流程', () => {
     await user.click((await screen.findAllByRole('button', { name: new RegExp(sample.title) }))[0])
     await screen.findByRole('dialog')
     expect(fn.mock.calls.some(([url]) => url.endsWith('/items/15'))).toBe(false)
+  })
+  test('推薦理由用一句話說明，不顯示分數', async () => {
+    const why = '讓 AI 在沒看過的地圖認路。'
+    backend({ populated: true, newEvent: true, item: { why, reason: why } })
+    render(<App />)
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: sample.title }))
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(dialog.getByText('為什麼推薦')).toBeTruthy()
+    expect(dialog.getByText(why)).toBeTruthy()
+    expect(dialog.queryByText(/10 分/)).toBeNull()
   })
   test('首次開啟無虛構資料，不會主動同步，確認後只同步一次', async () => {
     const fn = backend()
@@ -494,6 +567,21 @@ describe('主要操作流程', () => {
         .filter(([url]) => url.endsWith('/feedback'))
         .map(([, req]) => JSON.parse(String(req?.body))),
     ).toEqual([{ read: true }, { saved: true }, { note: '檢查遮擋' }])
+  })
+  test('待讀清單與收藏分開，不感興趣只需按一下', async () => {
+    const fetcher = backend({ populated: true })
+    render(<App />)
+    const user = userEvent.setup()
+    const patches = () =>
+      fetcher.mock.calls
+        .filter(([, init]) => init?.method === 'PUT')
+        .map(([, init]) => JSON.parse(String(init!.body)))
+    await user.click(await screen.findByRole('button', { name: '加入待讀清單' }))
+    await user.click(await screen.findByText(sample.title))
+    await user.click(await screen.findByRole('button', { name: '不感興趣' }))
+    await waitFor(() => expect(patches()).toContainEqual({ rating: 'irrelevant' }))
+    expect(patches()).toContainEqual({ later: true })
+    expect(patches().some((patch) => 'saved' in patch)).toBe(false)
   })
   test('搜尋與篩選會保留查詢條件', async () => {
     const fn = backend()
@@ -534,11 +622,43 @@ describe('主要操作流程', () => {
     await screen.findByRole('button', { name: '列入下一輪補搜' })
   })
   test('首頁提示補搜已找到的關鍵字', async () => {
-    backend({ watches: [{ ...watchSample, status: 'found', found: 4 }] })
+    const fn = backend({ watches: [{ ...watchSample, status: 'found', found: 4 }] })
     render(<App />)
     const link = await screen.findByRole('link', { name: /gaussian splatting/ })
     expect(link.getAttribute('href')).toBe('#explore?q=gaussian%20splatting')
     await screen.findByText(/4 筆/)
+    await userEvent.click(screen.getByRole('button', { name: '知道了' }))
+    await waitFor(() => expect(screen.queryByText('補搜找到了')).toBeNull())
+    expect(
+      fn.mock.calls.filter(([, init]) => init?.method === 'DELETE').map(([path]) => path),
+    ).toEqual([])
+  })
+  test('週報回覆使用者列入補搜的關鍵字，找到與未找到都交代', async () => {
+    backend({
+      populated: true,
+      answers: [
+        {
+          term: 'gaussian splatting',
+          status: 'found',
+          found: 2,
+          runs: 1,
+          items: [{ title: 'SplatKit', url: 'https://example.org/splat' }],
+        },
+        { term: 'nowhere', status: 'given_up', found: 0, runs: 3, items: [] },
+        { term: 'waiting', status: 'pending', found: 0, runs: 0, items: [] },
+      ],
+    })
+    render(<App />)
+    await userEvent.click(await screen.findByRole('button', { name: '預覽週報' }))
+    await screen.findByRole('heading', { name: '你搜尋過的關鍵字' })
+    expect(screen.getByRole('link', { name: 'SplatKit' }).getAttribute('href')).toBe(
+      'https://example.org/splat',
+    )
+    expect(screen.getByRole('link', { name: '查看全部' }).getAttribute('href')).toBe(
+      '#explore?q=gaussian%20splatting',
+    )
+    screen.getByText(/補搜 3 輪仍未找到/)
+    screen.getByText(/下一輪同步時開始補搜/)
   })
   test('預覽標示缺漏來源，沒有寄送與正式發佈的副作用', async () => {
     const fn = backend({ populated: true })
@@ -611,6 +731,23 @@ describe('主要操作流程', () => {
     expect(fn.mock.calls.filter(([url]) => url.endsWith('/test/ai'))).toHaveLength(0)
     await user.click(screen.getByRole('button', { name: '測試摘要' }))
     await screen.findByText('摘要測試成功')
+  })
+  test('Discord 讀取失敗的原因顯示在通知設定，清理前需確認', async () => {
+    const fetcher = backend()
+    location.hash = 'settings/send'
+    render(<App />)
+    const user = userEvent.setup()
+    expect(await screen.findByText('請開啟 Message Content Intent')).toBeTruthy()
+    act(() => {
+      location.hash = 'settings/data'
+    })
+    vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true)
+    await user.click(await screen.findByRole('button', { name: '立即清理' }))
+    const cleaned = () =>
+      fetcher.mock.calls.some(([url, init]) => url.endsWith('/cleanup') && init?.method === 'POST')
+    expect(cleaned()).toBe(false)
+    await user.click(screen.getByRole('button', { name: '立即清理' }))
+    await waitFor(() => expect(cleaned()).toBe(true))
   })
   test('取消測試寄送不觸發任何外部通知', async () => {
     const confirm = vi.fn(() => false)

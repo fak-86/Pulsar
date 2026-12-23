@@ -10,11 +10,12 @@ import {
   FilePlus2,
   MessageCircle,
   RefreshCcw,
+  Trash2,
 } from 'lucide-react'
 import { api, day, download, shortDay, stamp, useData } from './api'
-import type { Digest, DigestEntry, Item } from './domain'
-import { Empty, Heading, kindKeys, kinds, Loading, Modal, Save, useApp } from './shared'
-import { ItemList } from './library'
+import type { Digest, DigestAnswer, DigestEntry, Item } from './domain'
+import { Empty, Heading, kindKeys, kinds, Loading, Modal, Outside, Save, useApp } from './shared'
+import { Glossary, ItemList } from './library'
 
 const statuses = { ok: '已產出', empty: '無入選項目', partial: '部分缺漏', failed: '蒐集失敗' }
 function Compare({ a, b, close }: { a: DigestEntry; b: DigestEntry; close: () => void }) {
@@ -126,18 +127,71 @@ function ReportForm({ close }: { close: () => void }) {
   )
 }
 
+const DISCOVERY = '意外發現'
+function sectionOf(item: Item) {
+  if (item.section !== undefined) return item.section || DISCOVERY
+  return item.kind === 'discovery' || !item.topics.length ? DISCOVERY : item.topics[0]
+}
+
 function Highlights({ items }: { items: Item[] }) {
   const { inspect } = useApp()
+  // Three news items and the first of every other category, like the digest's opening.
+  const seen: Record<string, number> = {}
+  const lead = items.filter((item) => {
+    const section = sectionOf(item)
+    seen[section] = (seen[section] || 0) + 1
+    return seen[section] <= (section === '新聞' ? 3 : 1)
+  })
   return (
     <section className="panel highlights">
       <h3>優先閱讀</h3>
-      {items.slice(0, 5).map((item, i) => (
+      {lead.map((item, i) => (
         <button key={item.id} className="text" onClick={() => inspect(item)}>
           <b>0{i + 1}</b>
           {item.display_title || item.title}
           <ChevronRight />
         </button>
       ))}
+    </section>
+  )
+}
+
+function answerText(a: DigestAnswer) {
+  if (a.status === 'found') return `找到 ${a.found} 筆`
+  if (a.status === 'given_up')
+    return `補搜 ${a.runs} 輪仍未找到，已停止。可在補搜清單重試或換個關鍵字`
+  return a.runs ? `還沒找到，已補搜 ${a.runs} 次，下一輪繼續` : '還沒找到，下一輪同步時開始補搜'
+}
+
+function Answers({ answers }: { answers?: DigestAnswer[] }) {
+  if (!answers?.length) return null
+  return (
+    <section className="panel answers">
+      <h3>你搜尋過的關鍵字</h3>
+      <ul>
+        {answers.map((a) => (
+          <li key={a.term}>
+            <b>{a.term}</b>：{answerText(a)}
+            {a.items.length > 0 && (
+              <>
+                ，例如{' '}
+                {a.items.map((i, n) => (
+                  <span key={i.url}>
+                    {n > 0 && '、'}
+                    <Outside url={i.url}>{i.title}</Outside>
+                  </span>
+                ))}
+              </>
+            )}
+            {a.status === 'found' && (
+              <>
+                {' '}
+                <a href={'#explore?q=' + encodeURIComponent(a.term)}>查看全部</a>
+              </>
+            )}
+          </li>
+        ))}
+      </ul>
     </section>
   )
 }
@@ -152,6 +206,22 @@ function Reading({ digest }: { digest: Digest }) {
           (await api<{ message: string }>('/digests/' + digest.id + '/send/discord', 'POST', {}))
             .message,
       )
+    }
+  }
+  function remove() {
+    const label = day(digest.end) + ' v' + digest.version
+    if (
+      confirm(
+        '刪除 ' +
+          label +
+          ' 這期週報？刪除後無法復原，其中的情報可再被收入之後產生的週報。若刪除的是最近一期的唯一版本，排程會在下次執行時重新產生。',
+      )
+    ) {
+      run('刪除週報', async () => {
+        await api('/digests/' + digest.id, 'DELETE', undefined, undefined, 204)
+        location.hash = 'digests'
+        return '已刪除 ' + label
+      })
     }
   }
   return (
@@ -178,6 +248,12 @@ function Reading({ digest }: { digest: Digest }) {
             Discord
           </button>
         )}
+        {!!digest.id && (
+          <button className="text danger" disabled={!!busy} onClick={remove}>
+            <Trash2 />
+            刪除
+          </button>
+        )}
       </Heading>
       {digest.failures.length > 0 && (
         <details className="prompt warn">
@@ -189,22 +265,49 @@ function Reading({ digest }: { digest: Digest }) {
           ))}
         </details>
       )}
+      <Answers answers={digest.answers} />
       {digest.items.length ? (
         <>
           <Highlights items={digest.items} />
-          {kindKeys.map((key) => {
-            const group = digest.items.filter((i) => i.kind === key)
-            return (
-              group.length > 0 && (
-                <section key={key}>
-                  <h2 className="sectionTitle">
-                    {kinds[key][0]} <small>{group.length}</small>
-                  </h2>
-                  <ItemList items={group} rich />
-                </section>
-              )
-            )
-          })}
+          {digest.sections?.length
+            ? digest.sections.map((block) => {
+                const group = digest.items.filter((i) => sectionOf(i) === block.topic)
+                return (
+                  (group.length > 0 || block.events.length > 0) && (
+                    <section key={block.topic}>
+                      <h2 className="sectionTitle">
+                        {block.topic} <small>{group.length}</small>
+                      </h2>
+                      {block.events.length > 0 && (
+                        <div className="panel weekEvents">
+                          <h3>本週大事</h3>
+                          <ul>
+                            {block.events.map((event, i) => (
+                              <li key={i}>{event}</li>
+                            ))}
+                          </ul>
+                          <Glossary terms={block.terms} />
+                          <small>{block.basis}</small>
+                        </div>
+                      )}
+                      <ItemList items={group} rich />
+                    </section>
+                  )
+                )
+              })
+            : kindKeys.map((key) => {
+                const group = digest.items.filter((i) => i.kind === key)
+                return (
+                  group.length > 0 && (
+                    <section key={key}>
+                      <h2 className="sectionTitle">
+                        {kinds[key][0]} <small>{group.length}</small>
+                      </h2>
+                      <ItemList items={group} rich />
+                    </section>
+                  )
+                )
+              })}
         </>
       ) : (
         <Empty

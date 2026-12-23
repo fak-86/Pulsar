@@ -7,7 +7,7 @@ import sys
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-from .schema import Bundle, Project, Settings, Source, Topic, initial_topics, now
+from .schema import Project, Settings, Source, Topic, initial_topics, now
 
 ROOT = Path(__file__).resolve().parents[1]
 MODELS = {"topics": Topic, "sources": Source, "projects": Project}
@@ -184,20 +184,3 @@ def save(db, section, cfg):
     if section == "topics":
         index_topic(db, key, cfg)
     return key
-
-
-def export(db):
-    return Bundle(settings=settings(db), **{k: configs(db, k) for k in MODELS})
-
-
-def restore(db, bundle):
-    from .sources import validate_source
-
-    for src in bundle.sources:
-        validate_source(src)
-    with transaction(db):
-        db.execute("DELETE FROM configs")
-        put(db, "settings", bundle.settings.model_dump())
-        for section in MODELS:
-            for cfg in getattr(bundle, section):
-                save(db, section, cfg.model_copy(update={"id": 0}))

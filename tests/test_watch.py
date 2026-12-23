@@ -7,8 +7,8 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from fastapi.testclient import TestClient
 
-from pids import api, credentials, db, jobs, library, notify, sources, watch
-from pids.schema import DAY, TZ, Candidate, now
+from pids import api, credentials, db, jobs, library, notify, reports, sources, watch
+from pids.schema import DAY, TZ, WEEK, Candidate, iso, now
 from pids.sources import github, lookup
 
 END = datetime(2026, 12, 20, 20, tzinfo=TZ)
@@ -101,12 +101,19 @@ def test_local_match_skips_network(database, monkeypatch):
     assert watch.listing(database)[0]["status"] == "found"
 
 
-def test_finished_terms_expire(database, monkeypatch):
-    monkeypatch.setattr(lookup, "search", lambda term: ([found("old")], []))
+def test_given_up_terms_expire_but_found_terms_wait_for_the_digest(database, monkeypatch):
+    monkeypatch.setattr(lookup, "search", lambda term: ([], []))
     watch.add(database, "old")
+    database.execute("UPDATE watches SET runs=?", (watch.MAX_RUNS - 1,))
+    found_id = watch.add(database, "kept")["id"]
+    database.execute(
+        "UPDATE watches SET status='found',found=1,last_run=? WHERE id=?",
+        (iso(now() - watch.KEEP * 3), found_id),
+    )
     watch.run(database, now() - watch.KEEP * 2)
+    assert {w["term"]: w["status"] for w in watch.listing(database)}["old"] == "given_up"
     watch.run(database, now())
-    assert watch.listing(database) == []
+    assert [w["term"] for w in watch.listing(database)] == ["kept"]
 
 
 def test_only_full_syncs_run_follow_ups(database, monkeypatch):
@@ -163,3 +170,97 @@ def test_lookup_sends_only_the_term_and_isolates_failures(monkeypatch):
         "https://news.ycombinator.com/item?id=42",
     ]
     assert lookup.search("  ") == ([], [])
+
+
+def test_digest_answers_each_queued_term(database):
+    start = END - WEEK
+    library.ingest(database, "test", [found("splatkit")])
+    states = {
+        "splatkit": ("found", 1, 1, END - DAY, start - DAY),
+        "nowhere": ("given_up", 3, 0, END - DAY, start - DAY),
+        "waiting": ("pending", 1, 0, END - DAY, start - DAY),
+        "expired": ("given_up", 3, 0, start - DAY, start - 2 * DAY),
+        "later": ("pending", 0, 0, None, END + DAY),
+    }
+    for term, (status, runs, hits, last, created) in states.items():
+        watch.add(database, term)
+        database.execute(
+            "UPDATE watches SET status=?,runs=?,found=?,last_run=?,created=? WHERE term=?",
+            (status, runs, hits, last and iso(last), iso(created), term),
+        )
+    digest = reports.publish(database, END)
+    answers = digest["answers"]
+    assert [a["term"] for a in answers] == ["splatkit", "nowhere", "waiting"]
+    assert answers[0]["items"] == [
+        {"title": "splatkit toolkit", "url": "https://example.org/splatkit"}
+    ]
+    assert answers[1]["items"] == [] and answers[2]["items"] == []
+    markdown = digest["markdown"]
+    assert "## 你搜尋過的關鍵字" in markdown
+    assert (
+        "- **splatkit**：找到 1 筆，例如 [splatkit toolkit](<https://example.org/splatkit>)"
+        in markdown
+    )
+    assert "- **nowhere**：補搜 3 輪仍未找到，已停止" in markdown
+    assert "- **waiting**：還沒找到，已補搜 1 次，下一輪繼續" in markdown
+    # Found terms are done once reported. The others stay on the list.
+    assert {w["term"] for w in watch.listing(database)} == {
+        "nowhere",
+        "waiting",
+        "expired",
+        "later",
+    }
+    again = reports.publish(database, END, regenerate=True)
+    assert [a["term"] for a in again["answers"]] == ["splatkit", "nowhere", "waiting"]
+    # The issue keeps the answers it gave, whatever happens to the list later.
+    database.execute("DELETE FROM watches")
+    stored = reports.fetch(database, digest["id"])
+    assert stored["answers"] == answers
+    messages = [body for _, body in reports.posts(stored, db.settings(database))]
+    assert any(m.startswith("## 你搜尋過的關鍵字\n- **splatkit**") for m in messages)
+    reports.delete(database, digest["id"])
+    left = database.execute("SELECT digest_id FROM digest_answers").fetchall()
+    assert [r[0] for r in left] == [again["id"]]
+
+
+def test_digest_without_queued_terms_has_no_answers(database):
+    digest = reports.generate(database, END - WEEK, END)
+    assert digest["answers"] == []
+    assert "你搜尋過的關鍵字" not in digest["markdown"]
+
+
+def test_dismissed_term_stays_for_the_digest(client, database):
+    library.ingest(database, "test", [found("splatkit")])
+    item = watch.add(database, "splatkit")
+    database.execute(
+        "UPDATE watches SET status='found',found=1,runs=1,last_run=?,created=? WHERE id=?",
+        (iso(END - DAY), iso(END - WEEK - DAY), item["id"]),
+    )
+    assert client.post(f"watches/{item['id']}/dismiss").status_code == 204
+    assert client.post("watches/999/dismiss").status_code == 404
+    (row,) = client.get("watches").json()
+    assert row["dismissed"] is True
+    assert [a["term"] for a in reports.generate(database, END - WEEK, END)["answers"]] == [
+        "splatkit"
+    ]
+    watch.remove(database, item["id"])
+    assert db.get(database, watch.DISMISSED) == []
+
+
+def test_star_threshold_keeps_the_best_when_none_qualifies():
+    def project(name, stars):
+        return Candidate(
+            key="github:" + name,
+            kind="repo",
+            title=name,
+            url="https://github.com/demo/" + name,
+            published=END,
+            meta={"stars": stars},
+        )
+
+    few = [project(str(n), n) for n in range(5)]
+    story = found("story")
+    kept = lookup.notable([*few, story], 20)
+    assert [c.key for c in kept] == ["github:2", "github:3", "github:4", story.key]
+    kept = lookup.notable([*few, project("big", 20), story], 20)
+    assert [c.key for c in kept] == ["github:big", story.key]

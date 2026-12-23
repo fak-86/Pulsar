@@ -81,8 +81,13 @@ def _show_hn(source: Source, since: datetime) -> list[Candidate]:
     return results
 
 
-def collect(source: Source, topics: list[Topic], since: datetime) -> list[Candidate]:
-    """Collect at or after an aware UTC/local instant; callers decide upper cutoff."""
+def collect(
+    source: Source, topics: list[Topic], since: datetime, min_stars: int = 0
+) -> list[Candidate]:
+    """Collect at or after an aware UTC/local instant; callers decide upper cutoff.
+
+    ``min_stars`` applies to GitHub searches only, not to releases of a project the user follows.
+    """
     validate_source(source)
     if since.utcoffset() is None:
         raise ValueError("蒐集時間必須包含時區")
@@ -93,7 +98,7 @@ def collect(source: Source, topics: list[Topic], since: datetime) -> list[Candid
             case "arxiv":
                 return arxiv.papers(source, since)
             case "github":
-                return github.repositories(source, topics, since)
+                return github.repositories(source, topics, since, min_stars)
             case "releases":
                 return github.releases(source, since)
             case "hn":

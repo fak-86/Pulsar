@@ -3,6 +3,7 @@
 import logging
 import sqlite3
 import threading
+import time as clock
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import date, datetime, time
@@ -15,13 +16,27 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import Field, StrictBool, ValidationError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import ai, credentials, jobs, library, notify, reports, sources, startup, translate, watch
+from . import (
+    ai,
+    cleanup,
+    credentials,
+    inbox,
+    jobs,
+    library,
+    notify,
+    reports,
+    sources,
+    startup,
+    translate,
+    watch,
+)
 from . import db as store
 from .launch import instance
-from .schema import DAY, TZ, WEEK, AISource, Bundle, Config, Kind, Miss, Settings, iso, now
+from .schema import DAY, TZ, WEEK, AISource, Config, Kind, Miss, Settings, iso, now
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1")
+_writing = threading.Lock()  # One brief at a time, in the order the reader opened them.
 Channel = Literal["discord"]
 
 
@@ -168,8 +183,35 @@ def item(db: DB, item_id: int):
     )
     record = result[0]
     if not record.get("details") and "機器翻譯" not in record["basis"]:
-        record.update(translate.enrich(record, library.basic(record)))
-    return record | {"events": [dict(e) for e in events]}
+        analysis = translate.enrich(record, library.basic(record))
+        if "機器翻譯" in analysis["basis"]:
+            # Subject labels say less than the original title, so lists keep the latter.
+            analysis["display_title"] = ""
+            library.annotate(db, record["event_id"], analysis)
+        record.update(analysis)
+    return record | {
+        "events": [dict(e) for e in events],
+        "writable": ai.writable(record, store.settings(db).model_dump()),
+    }
+
+
+@router.post("/items/{item_id}/brief")
+def write_brief(db: DB, item_id: int):
+    """Have the model explain one item the reader opened. The result is kept for next time."""
+    with _writing:  # A second click waits here, then finds the finished brief.
+        found = library.query(db, item_id=item_id)["items"]
+        if not found:
+            raise LookupError("找不到項目")
+        record = found[0]
+        settings = store.settings(db).model_dump()
+        if not ai.writable(record, settings):
+            return record
+        projects = [p.model_dump() for p in store.configs(db, "projects")]
+        analysis = ai.summarize(record, settings, projects, db)
+        if error := analysis.get("error"):
+            return record | {"error": error}
+        library.annotate(db, record["event_id"], analysis)
+        return record | analysis
 
 
 @router.put("/items/{item_id}/feedback")
@@ -210,6 +252,12 @@ def retry_watch(db: DB, watch_id: int):
     return watch.retry(db, watch_id)
 
 
+@router.post("/watches/{watch_id}/dismiss", status_code=204)
+def dismiss_watch(db: DB, watch_id: int):
+    watch.dismiss(db, watch_id)
+    return Response(status_code=204)
+
+
 @router.delete("/watches/{watch_id}", status_code=204)
 def remove_watch(db: DB, watch_id: int):
     watch.remove(db, watch_id)
@@ -233,7 +281,8 @@ def test_source(db: DB, source_id: int):
         src = next((s for s in store.configs(db, "sources") if s.id == source_id), None)
         if not src:
             raise LookupError("找不到來源")
-        return {"count": len(sources.collect(src, store.configs(db, "topics"), now() - WEEK))}
+        topics, floor = store.configs(db, "topics"), store.settings(db).repo_min_stars
+        return {"count": len(sources.collect(src, topics, now() - WEEK, floor))}
 
 
 class Report(Config):
@@ -277,6 +326,13 @@ def latest(db: DB):
 @router.get("/digests/{digest_id}")
 def digest(db: DB, digest_id: int):
     return reports.fetch(db, digest_id)
+
+
+@router.delete("/digests/{digest_id}", status_code=204)
+def remove_digest(db: DB, digest_id: int):
+    with store.exclusive():
+        reports.delete(db, digest_id)
+    return Response(status_code=204)
 
 
 @router.post("/digests/{digest_id}/send/{channel}")
@@ -335,22 +391,30 @@ def change_settings(db: DB, patch: dict) -> Settings:
         return value
 
 
-@router.get("/config")
-def export(db: DB) -> Bundle:
-    return store.export(db)
-
-
-@router.put("/config")
-def restore(db: DB, bundle: Bundle):
-    with store.exclusive():
-        backup = store.backup(db)
-        store.restore(db, bundle)
-        return {"backup": backup}
-
-
 @router.post("/backup")
 def backup(db: DB):
     return {"file": store.backup(db)}
+
+
+@router.get("/cleanup")
+def cleanup_plan(db: DB):
+    return {"removable": len(cleanup.plan(db)), "last": store.get(db, cleanup.STATE)}
+
+
+@router.post("/cleanup")
+def clean_now(db: DB):
+    with store.exclusive():
+        return cleanup.run(db)
+
+
+@router.get("/inbox")
+def inbox_status(db: DB):
+    return inbox.status(db)
+
+
+@router.post("/inbox")
+def read_inbox(db: DB):
+    return inbox.poll(db) | inbox.status(db)
 
 
 def crud(section, model):
@@ -412,10 +476,13 @@ for section, model in store.MODELS.items():
 class Scheduler:
     """One worker per app. Pausing never interrupts an in-flight job or delivery."""
 
+    INBOX_SECONDS = 120
+
     def __init__(self, enabled):
         self.enabled = enabled
         self._wake = threading.Event()
         self._closed = False
+        self._inbox_due = 0.0
         self._thread = threading.Thread(target=self._run, name="pulsar-scheduler", daemon=True)
         self._thread.start()
 
@@ -429,9 +496,21 @@ class Scheduler:
         self._wake.set()
         self._thread.join(timeout=3)
 
+    def _read_inbox(self):
+        # Outside the writer lock, so waiting on Discord never blocks the user's actions.
+        if clock.monotonic() < self._inbox_due:
+            return
+        self._inbox_due = clock.monotonic() + self.INBOX_SECONDS
+        try:
+            with store.connect() as db:
+                inbox.poll(db)
+        except Exception as exc:  # noqa: BLE001 - keep future scheduled runs alive
+            log.error("讀取 Discord 未完成 (%s)", type(exc).__name__)
+
     def _run(self):
         while not self._closed:
             if self.enabled:
+                self._read_inbox()
                 try:
                     with store.connect() as db, store.exclusive():
                         if self.enabled and not self._closed:

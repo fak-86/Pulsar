@@ -322,7 +322,7 @@
 }
 .clamp {
   display: -webkit-box;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 4;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
@@ -566,4 +566,38 @@ th:not(:first-child) {
   .statList div {
     flex-wrap: wrap;
   }
+}
+.detail ul,
+.weekEvents ul {
+  margin: 4px 0 8px;
+  padding-left: 20px;
+  line-height: 1.7;
+}
+.detail li + li,
+.weekEvents li + li {
+  margin-top: 4px;
+}
+.weekEvents {
+  margin-bottom: 15px;
+}
+.weekEvents small {
+  color: var(--muted);
+}
+
+.story h3 {
+  font-size: inherit;
+  margin: 0.75rem 0 0.15rem;
+}
+.story p,
+.story ul {
+  margin: 0;
+}
+.glossary dl {
+  margin: 0.5rem 0 0;
+}
+.glossary dt {
+  font-weight: 600;
+}
+.glossary dd {
+  margin: 0 0 0.5rem;
 }
